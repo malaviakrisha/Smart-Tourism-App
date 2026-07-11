@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:smart_tourism/services/backend_auth_service.dart';
 import 'edit_profile_page.dart';
 
 class ProfilePage extends StatelessWidget {
@@ -51,14 +52,37 @@ class ProfilePage extends StatelessWidget {
                     const SizedBox(height: 12),
                     Text("Role: ${user['role']}",
                         style: const TextStyle(fontSize: 18)),
-                    ElevatedButton(
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (context) => const EditProfilePage()),
-                        );
-                      },
-                      child: const Text("Edit Profile"),
+                    const SizedBox(height: 20),
+                    Row(
+                      children: [
+                        ElevatedButton(
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (context) => const EditProfilePage()),
+                            );
+                          },
+                          child: const Text("Edit Profile"),
+                        ),
+                        const SizedBox(width: 12),
+                        ElevatedButton.icon(
+                          onPressed: () async {
+                            // Invalidate backend secure session
+                            await BackendAuthService.instance.logout();
+                            await FirebaseAuth.instance.signOut();
+                            if (context.mounted) {
+                              Navigator.pop(context);
+                            }
+                          },
+                          icon: const Icon(Icons.logout),
+                          label: const Text("Log Out"),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red.shade50,
+                            foregroundColor: Colors.red.shade700,
+                            elevation: 0,
+                          ),
+                        ),
+                      ],
                     )
                   ],
                 ),

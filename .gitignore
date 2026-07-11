@@ -43,3 +43,26 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Backend Middleware
+backend/.env
+backend/.env.*
+backend/.venv/
+backend/venv/
+backend/env/
+backend/ENV/
+backend/__pycache__/
+**/__pycache__/
+**/.pytest_cache/
+backend/*.json
+
+# Security and Credentials
+*firebase-adminsdk*.json
+*.jks
+*.keystore
+/android/local.properties
+/android/key.properties
+/ios/Flutter/Generated.xcconfig
+/ios/Flutter/flutter_export_environment.sh
+.vscode/
+

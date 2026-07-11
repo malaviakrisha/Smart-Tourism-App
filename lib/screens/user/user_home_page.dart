@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../../widgets/top_navbar.dart';
 import '../../widgets/bottom_nav.dart';
 import '../../services/auth_service.dart';
-import '/auth.dart';
+import '../chatbot_page.dart';
 
 class UserHomePage extends StatefulWidget {
   const UserHomePage({super.key});
@@ -50,10 +50,18 @@ class _UserHomePageState extends State<UserHomePage> {
         onTabSelected: _onTabSelected,
         selectedIndex: _selectedIndex,
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => AuthService().signOut(),
-        tooltip: 'Logout',
-        child: const Icon(Icons.logout),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const ChatbotPage()),
+          );
+        },
+        tooltip: 'AI Travel Agent',
+        icon: const Icon(Icons.smart_toy),
+        label: const Text("AI Assistant"),
+        backgroundColor: Colors.deepPurple,
+        foregroundColor: Colors.white,
       ),
     );
   }
