@@ -39,7 +39,9 @@ async def planner_node_fn(state: GraphState) -> dict:
     system_instruction = (
         "You are an expert travel planner agent. You generate structural itineraries in valid JSON. "
         "Your output must be a raw JSON array of objects only, containing precisely the keys: "
-        "'name', 'lat', 'lon', 'cost', 'time_slot', 'recommended_hour'. Keep your answer strictly to JSON."
+        "'name', 'lat', 'lon', 'cost', 'time_slot', 'recommended_hour', 'day_number'. "
+        "'day_number' is an integer starting from 1 representing which day of the trip this stop belongs to. "
+        "Distribute stops evenly across all days. Keep your answer strictly to JSON."
     )
     
     # Handle feedback loop (if validator logged errors on previous run)
@@ -53,13 +55,14 @@ async def planner_node_fn(state: GraphState) -> dict:
         )
         
     prompt = (
-        f"Generate a {state['duration_days']}-day itinerary for '{destination}'.\n"
-        f"Retrieve these available attractions in the area:\n{context_text}\n"
+        f"Generate a {state['duration_days']}-day itinerary for '{destination}' with EXACTLY {state['duration_days'] * 2} or more total stops.\n"
+        f"Spread the stops evenly — approximately 2-3 stops per day across all {state['duration_days']} days.\n"
+        f"Use the following available attractions as your reference (use ONLY attractions from this destination region):\n{context_text}\n"
         f"Available budget limit: ₹{state['budget_limit']}\n"
         f"{feedback_prompt}\n"
         "Draft a structured sequence of checkpoints. "
         "Provide your output ONLY as a raw JSON list of checkpoint objects with format:\n"
-        '[\n  {"name": "Attraction Name", "lat": 30.12, "lon": 78.34, "cost": 500, "time_slot": "09:00 - 11:00", "recommended_hour": "morning"}\n]'
+        '[\n  {"name": "Attraction Name", "lat": 30.12, "lon": 78.34, "cost": 500, "time_slot": "09:00 - 11:00", "recommended_hour": "morning", "day_number": 1}\n]'
     )
     
     # Call the API client (Groq Llama 3 -> Gemini Fallback -> Mock fallback)

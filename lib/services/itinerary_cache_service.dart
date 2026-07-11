@@ -170,7 +170,11 @@ class ItineraryCacheService {
 
       // Batch write new checkpoints
       final writeBatch = FirebaseFirestore.instance.batch();
-      for (var cp in itinerary.checkpoints) {
+      final int totalStops = itinerary.checkpoints.length;
+      final int stopsPerDay = (totalStops / itinerary.durationDays).ceil().clamp(1, 99);
+      for (int i = 0; i < itinerary.checkpoints.length; i++) {
+        final cp = itinerary.checkpoints[i];
+        final int dayNumber = (i ~/ stopsPerDay) + 1;
         final doc = itemColl.doc();
         writeBatch.set(doc, {
           'itineraryId': itinerary.id,
@@ -180,7 +184,7 @@ class ItineraryCacheService {
           'price': cp.cost.toInt(),
           'timeSlot': cp.recommendedHour,
           'category': 'attraction',
-          'day': 1, // Assume Day 1 default
+          'day': dayNumber,
         });
       }
       await writeBatch.commit();
