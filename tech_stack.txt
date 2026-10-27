@@ -1,0 +1,17 @@
+🛠️ Tools & Technologies Used
+==================================================
+
+Category              | Tool/Technology                  | Why Used
+----------------------|----------------------------------|------------------------------------------------------------
+Mobile App            | Flutter (Dart)                   | Cross-platform iOS + Android from one codebase
+State Management      | Riverpod                         | Reactive, declarative state management in Flutter
+Backend API           | FastAPI (Python)                 | High-performance REST API gateway / middleware
+AI Orchestration      | LangGraph                        | Self-correcting agentic state machine (Planner → Validator loop)
+LLM (Primary)         | Groq API — Llama 3.1 8B          | Ultra-fast, free-tier inference
+LLM (Fallback)        | Google Gemini 1.5 Flash          | Fallback if Groq rate-limits
+Embeddings            | Gemini text-embedding-004        | Converts text to 768-dimension vectors
+Vector Database       | Qdrant Cloud                     | Semantic RAG search with Binary Quantization
+Auth                  | Firebase Authentication          | Google sign-in + email/password
+Cloud Database        | Google Firestore                 | User profiles, vendor data, itinerary backup
+Session Store         | Upstash Redis                    | JWT blacklist for secure logout
+Image Uploads         | Cloudinary                       | Shop/vendor image hosting

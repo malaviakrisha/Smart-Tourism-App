@@ -138,7 +138,7 @@ TOURISM_DATA = [
         "lon": 78.3222,
         "price_estimate": 250.0,
         "category": "nature"
-    }
+    },
     # ── KERALA ────────────────────────────────────────────
     {
         "name": "Alleppey Backwaters Kerala",
