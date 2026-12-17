@@ -6,6 +6,12 @@ plugins {
     id("com.google.gms.google-services")
 }
 
+// Keep credentials local. An unsigned release must not be distributed.
+val releaseStore = providers.environmentVariable("TOURISM_RELEASE_STORE_FILE").orNull
+val releaseStorePassword = providers.environmentVariable("TOURISM_RELEASE_STORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("TOURISM_RELEASE_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("TOURISM_RELEASE_KEY_PASSWORD").orNull
+
 android {
     namespace = "com.example.smart_tourism"
     compileSdk = flutter.compileSdkVersion
@@ -40,11 +46,19 @@ android {
         }
     }
 
+    if (listOf(releaseStore, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+            .all { !it.isNullOrBlank() }) {
+        signingConfigs.create("release") {
+            storeFile = file(releaseStore!!)
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

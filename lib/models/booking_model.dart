@@ -1,56 +1,73 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 class Booking {
-  final String id;
-  final String shopId;
-  final String shopName;
-
-  final String touristId;
-  final String touristName;
-  final String touristEmail;
-
-  final String artistId;
-  final String status;
-  final Timestamp createdAt;
-
-  Booking({
+  const Booking({
     required this.id,
     required this.shopId,
     required this.shopName,
     required this.touristId,
     required this.touristName,
-    required this.touristEmail,
     required this.artistId,
     required this.status,
-    required this.createdAt,
+    this.createdAt,
+    this.artistName = '',
+    this.artistEmail = '',
   });
 
-  factory Booking.fromDocument(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
+  final String id, shopId, shopName, touristId, touristName, artistId, status;
+  final String artistName, artistEmail;
+  final Timestamp? createdAt;
 
+  factory Booking.fromDocument(DocumentSnapshot<Map<String, dynamic>> doc) =>
+      Booking.fromMap(doc.id, doc.data() ?? const {});
+
+  factory Booking.fromMap(String id, Map<String, dynamic> data) {
+    String text(Object? value, [String fallback = '']) =>
+        value is String && value.trim().isNotEmpty ? value.trim() : fallback;
+    final contact = data['artistContact'];
+    final created = data['createdAt'];
+    final status = text(data['status'], 'unknown').toLowerCase();
     return Booking(
-      id: doc.id,
-      shopId: data['shopId'],
-      shopName: data['shopName'],
-      touristId: data['touristId'],
-      touristName: data['touristName'],
-      touristEmail: data['touristEmail'],
-      artistId: data['artistId'],
-      status: data['status'],
-      createdAt: data['createdAt'],
+      id: id,
+      shopId: text(data['shopId']),
+      shopName: text(data['shopName'], 'Unnamed shop'),
+      touristId: text(data['touristId']),
+      touristName: text(data['touristName'], 'Traveller'),
+      artistId: text(data['artistId']),
+      status: status,
+      createdAt: created is Timestamp ? created : null,
+      artistName: status == 'accepted' && contact is Map
+          ? text(contact['name'])
+          : '',
+      artistEmail: status == 'accepted' && contact is Map
+          ? text(contact['email'])
+          : '',
     );
   }
 
-  Map<String, dynamic> toMap() {
-    return {
-      'shopId': shopId,
-      'shopName': shopName,
-      'touristId': touristId,
-      'touristName': touristName,
-      'touristEmail': touristEmail,
-      'artistId': artistId,
-      'status': status,
-      'createdAt': createdAt,
-    };
+  String get statusLabel => switch (status) {
+    'pending' => 'Pending',
+    'accepted' => 'Accepted',
+    'rejected' => 'Declined',
+    _ => 'Status unavailable',
+  };
+
+  bool canRespond(String uid) =>
+      uid.isNotEmpty && artistId == uid && status == 'pending';
+
+  bool canShowArtistContact(String uid) =>
+      uid.isNotEmpty && touristId == uid && status == 'accepted';
+
+  static String? activeStatus(Iterable<Booking> requests) {
+    String? pending;
+    for (final booking in requests) {
+      if (booking.status == 'accepted') return 'accepted';
+      if (booking.status == 'pending') pending = 'pending';
+    }
+    return pending;
   }
+
+  // A stable ID per attempt. Existing historical or declined requests remain.
+  static String requestId(String touristId, String shopId, int priorCount) =>
+      'request_${touristId}_${shopId}_$priorCount';
 }

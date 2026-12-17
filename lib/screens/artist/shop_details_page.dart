@@ -1,159 +1,223 @@
-import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+
+import '../../models/booking_model.dart';
+import '../../models/shop_model.dart';
+import '../../services/booking_service.dart';
+import '../../services/db_service.dart';
+import '../../widgets/shop_photo.dart';
 import '../user/itinerary/select_itinerary_sheet.dart';
 
-class ShopDetailsPage extends StatelessWidget {
+class ShopDetailsPage extends StatefulWidget {
+  const ShopDetailsPage({super.key, required this.shopId, this.watchListing});
   final String shopId;
-
-  const ShopDetailsPage({super.key, required this.shopId});
+  final Stream<Shop?> Function()? watchListing;
 
   @override
-  Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser!;
+  State<ShopDetailsPage> createState() => _ShopDetailsPageState();
+}
 
-    return Scaffold(
-      appBar: AppBar(title: const Text("Shop Details")),
-      body: FutureBuilder<DocumentSnapshot>(
-        future: FirebaseFirestore.instance
-            .collection('marketplace')
-            .doc(shopId)
-            .get(),
-        builder: (context, shopSnap) {
-          if (!shopSnap.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
+class _ShopDetailsPageState extends State<ShopDetailsPage> {
+  late Stream<Shop?> _listing;
+  String? _uid;
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _profile;
+  Stream<List<Booking>>? _bookingStream;
+  bool _requesting = false;
+  bool _submitted = false;
+  int _countAtSend = 0;
+  String? _notice;
 
-          final shop = shopSnap.data!;
-          final shopData = shop.data() as Map<String, dynamic>;
+  Stream<Shop?> _watchListing() =>
+      widget.watchListing?.call() ?? DBService().watchShop(widget.shopId);
 
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Image.network(shopData['imageUrl'], height: 180),
-                const SizedBox(height: 12),
+  @override
+  void initState() {
+    super.initState();
+    _listing = _watchListing();
+    if (widget.watchListing == null) {
+      _uid = FirebaseAuth.instance.currentUser?.uid;
+      final uid = _uid;
+      if (uid != null) {
+        _profile = FirebaseFirestore.instance
+            .collection('users')
+            .doc(uid)
+            .snapshots();
+        _bookingStream = BookingService().watchForShop(uid, widget.shopId);
+      }
+    }
+  }
 
-                Text(
-                  shopData['name'],
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+  bool _isCurrent(String uid) =>
+      mounted && FirebaseAuth.instance.currentUser?.uid == uid;
 
-                Text("Category: ${shopData['category']}"),
-                const SizedBox(height: 12),
-                Text(shopData['description']),
-                const SizedBox(height: 24),
+  Future<void> _request(String uid, int count) async {
+    if (_requesting || _submitted || !_isCurrent(uid)) return;
+    setState(() {
+      _requesting = true;
+      _notice = null;
+      _countAtSend = count;
+    });
+    try {
+      final sent = await BookingService().request(
+        travellerId: uid,
+        shopId: widget.shopId,
+        isCurrent: () => _isCurrent(uid),
+      );
+      if (_isCurrent(uid)) {
+        setState(() {
+          _submitted = true;
+          _notice = sent
+              ? 'Booking request sent.'
+              : 'A request already exists for this shop.';
+        });
+      }
+    } on BookingFailure catch (error) {
+      if (_isCurrent(uid)) setState(() => _notice = error.message);
+    } catch (_) {
+      if (_isCurrent(uid)) {
+        setState(
+          () =>
+              _notice = 'Could not send the request. Reconnect and try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _requesting = false);
+    }
+  }
 
-                /// 🔐 ROLE CHECK
-                FutureBuilder<DocumentSnapshot>(
-                  future: FirebaseFirestore.instance
-                      .collection('users')
-                      .doc(user.uid)
-                      .get(),
-                  builder: (context, userSnap) {
-                    if (!userSnap.hasData) return const SizedBox();
-
-                    final userData =
-                    userSnap.data!.data() as Map<String, dynamic>;
-
-                    if (userData['role'] != 'tourist') {
-                      return const SizedBox();
+  Widget _touristActions(Shop shop, String uid) => StreamBuilder<List<Booking>>(
+    stream: _bookingStream,
+    builder: (context, snap) {
+      final rows = snap.data;
+      final status = Booking.activeStatus(rows ?? const []);
+      // A declined record in the live snapshot brings back the retry button.
+      final declinedOnly =
+          rows != null &&
+          rows.length > _countAtSend &&
+          rows.any((row) => row.status == 'rejected') &&
+          status == null;
+      final label = switch (status) {
+        'accepted' => 'Booking accepted',
+        'pending' => 'Request pending',
+        _ => _requesting ? 'Sending request…' : 'Request booking',
+      };
+      final canRequest =
+          rows != null &&
+          !snap.hasError &&
+          status == null &&
+          (!_submitted || declinedOnly) &&
+          !_requesting &&
+          shop.ownerId.isNotEmpty &&
+          shop.ownerId != uid;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (snap.hasError)
+            const Text(
+              'Booking status is unavailable. Reopen this shop to try again.',
+            )
+          else if (rows == null)
+            const Text('Checking booking status…')
+          else
+            FilledButton.icon(
+              onPressed: canRequest
+                  ? () {
+                      if (declinedOnly) _submitted = false;
+                      _request(uid, rows.length);
                     }
+                  : null,
+              icon: const Icon(Icons.calendar_today_outlined),
+              label: Text(label),
+            ),
+          if (_notice != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Semantics(liveRegion: true, child: Text(_notice!)),
+            ),
+          if (shop.hasLocation && shop.price != null)
+            OutlinedButton.icon(
+              onPressed: () => showModalBottomSheet<void>(
+                context: context,
+                useSafeArea: true,
+                isScrollControlled: true,
+                builder: (_) => SelectItinerarySheet(
+                  shopId: shop.id,
+                  shopData: shop.toMap(),
+                ),
+              ),
+              icon: const Icon(Icons.map_outlined),
+              label: const Text('Add to itinerary'),
+            ),
+        ],
+      );
+    },
+  );
 
-                    /// 📌 BOOKING STATUS CHECK
-                    return FutureBuilder<QuerySnapshot>(
-                      future: FirebaseFirestore.instance
-                          .collection('booking_requests')
-                          .where('shopId', isEqualTo: shop.id)
-                          .where('touristId', isEqualTo: user.uid)
-                          .get(),
-                      builder: (context, bookingSnap) {
-                        if (!bookingSnap.hasData) {
-                          return const SizedBox();
-                        }
-
-                        bool disableButton = false;
-                        String buttonText = "Request Booking";
-
-                        for (var doc in bookingSnap.data!.docs) {
-                          final status = doc['status'];
-
-                          if (status == 'pending') {
-                            disableButton = true;
-                            buttonText = "Request Pending";
-                            break;
-                          }
-
-                          if (status == 'accepted') {
-                            disableButton = true;
-                            buttonText = "Booking Accepted";
-                            break;
-                          }
-                        }
-
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            /// ✅ REQUEST BOOKING BUTTON
-                            ElevatedButton(
-                              onPressed: disableButton
-                                  ? null
-                                  : () async {
-                                await FirebaseFirestore.instance
-                                    .collection('booking_requests')
-                                    .add({
-                                  'shopId': shop.id,
-                                  'shopName': shopData['name'],
-                                  'touristId': user.uid,
-                                  'touristName': userData['name'],
-                                  'touristEmail': userData['email'],
-                                  'artistId': shopData['ownerId'],
-                                  'status': 'pending',
-                                  'createdAt':
-                                  FieldValue.serverTimestamp(),
-                                });
-
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content:
-                                    Text("Booking request sent"),
-                                  ),
-                                );
-                              },
-                              child: Text(buttonText),
-                            ),
-
-                            const SizedBox(height: 12),
-
-                            /// 🗺️ ADD TO ITINERARY BUTTON
-                            ElevatedButton.icon(
-                              icon: const Icon(Icons.map),
-                              label: const Text("Add to Itinerary"),
-                              onPressed: () {
-                                showModalBottomSheet(
-                                  context: context,
-                                  builder: (_) => SelectItinerarySheet(
-                                    shopId: shop.id,
-                                    shopData: shopData,
-                                  ),
-                                );
-                              },
-                            ),
-                          ],
-                        );
-                      },
-                    );
-                  },
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Shop details')),
+    body: StreamBuilder<Shop?>(
+      stream: _listing,
+      builder: (context, snap) {
+        if (snap.hasError) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Could not load this shop.'),
+                TextButton(
+                  onPressed: () => setState(() => _listing = _watchListing()),
+                  child: const Text('Retry'),
                 ),
               ],
             ),
           );
-        },
-      ),
-    );
-  }
+        }
+        if (snap.connectionState == ConnectionState.waiting && !snap.hasData) {
+          return const Center(
+            child: CircularProgressIndicator(semanticsLabel: 'Loading shop'),
+          );
+        }
+        final shop = snap.data;
+        if (shop == null) {
+          return const Center(child: Text('This shop is no longer available.'));
+        }
+        final styles = Theme.of(context).textTheme;
+        final uid = _uid;
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            ShopPhoto(shop: shop, height: 185),
+            const SizedBox(height: 16),
+            Text(shop.name, style: styles.headlineSmall),
+            const SizedBox(height: 4),
+            Text('${shop.category} · ${shopPriceLabel(shop.price)}'),
+            if (shop.location.isNotEmpty) Text(shop.location),
+            const SizedBox(height: 14),
+            Text(
+              shop.description.isEmpty
+                  ? 'No description yet.'
+                  : shop.description,
+            ),
+            const SizedBox(height: 16),
+            if (uid != null)
+              StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                stream: _profile,
+                builder: (context, profile) {
+                  if (profile.hasError) {
+                    return const Text('Could not confirm booking access.');
+                  }
+                  if (profile.data?.data()?['role'] != 'tourist' ||
+                      !_isCurrent(uid)) {
+                    return const SizedBox.shrink();
+                  }
+                  return _touristActions(shop, uid);
+                },
+              ),
+          ],
+        );
+      },
+    ),
+  );
 }

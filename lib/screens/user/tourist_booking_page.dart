@@ -1,101 +1,61 @@
-import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
 
-class TouristBookingsPage extends StatelessWidget {
-  TouristBookingsPage({super.key});
+import '../../models/booking_model.dart';
+import '../../services/booking_service.dart';
+import '../../widgets/booking_list.dart';
 
-  final String uid = FirebaseAuth.instance.currentUser!.uid;
+class TouristBookingsPage extends StatefulWidget {
+  const TouristBookingsPage({super.key});
+
+  @override
+  State<TouristBookingsPage> createState() => _TouristBookingsPageState();
+}
+
+class _TouristBookingsPageState extends State<TouristBookingsPage> {
+  String? _uid;
+  Stream<List<Booking>>? _stream;
+
+  @override
+  void initState() {
+    super.initState();
+    _uid = FirebaseAuth.instance.currentUser?.uid;
+    if (_uid case final uid?) _stream = BookingService().watchTraveller(uid);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final uid = _uid;
+    final stream = _stream;
     return Scaffold(
-      appBar: AppBar(title: const Text("My Bookings")),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('booking_requests')
-            .where('touristId', isEqualTo: uid)
-            .snapshots(),
-        builder: (context, snap) {
-          if (!snap.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final docs = snap.data!.docs;
-
-          if (docs.isEmpty) {
-            return const Center(child: Text("No bookings yet"));
-          }
-
-          return ListView.builder(
-            itemCount: docs.length,
-            itemBuilder: (context, index) {
-              final booking = docs[index];
-              final status = booking['status'];
-
-              return Card(
-                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      /// SHOP INFO
-                      Text(
-                        booking['shopName'],
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text("Status: $status"),
-
-                      /// ONLY IF ACCEPTED → SHOW ARTIST DETAILS
-                      if (status == 'accepted') ...[
-                        const Divider(height: 24),
-
-                        const Text(
-                          "Artist Details",
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-
-                        FutureBuilder<DocumentSnapshot>(
-                          future: FirebaseFirestore.instance
-                              .collection('users')
-                              .doc(booking['artistId'])
-                              .get(),
-                          builder: (context, artistSnap) {
-                            if (!artistSnap.hasData) {
-                              return const Text("Loading artist details...");
-                            }
-
-                            final artistData =
-                            artistSnap.data!.data() as Map<String, dynamic>;
-
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text("Name: ${artistData['name']}"),
-                                Text("Email: ${artistData['email']}"),
-                                if (artistData['phone'] != null)
-                                  Text("Phone: ${artistData['phone']}"),
-                              ],
-                            );
-                          },
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              );
-            },
-          );
-        },
-      ),
+      appBar: AppBar(title: const Text('My bookings')),
+      body: uid == null || stream == null
+          ? const Center(child: Text('Sign in to see your bookings.'))
+          : BookingList(
+              stream: stream,
+              empty:
+                  'No bookings yet. You can request one from a shop in the marketplace.',
+              onRetry: () => setState(
+                () => _stream = BookingService().watchTraveller(uid),
+              ),
+              details: (booking) {
+                if (!booking.canShowArtistContact(uid)) return null;
+                if (booking.artistName.isEmpty && booking.artistEmail.isEmpty) {
+                  return const Text(
+                    'The artist’s contact details are not available for this booking.',
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Artist contact'),
+                    if (booking.artistName.isNotEmpty) Text(booking.artistName),
+                    if (booking.artistEmail.isNotEmpty)
+                      SelectableText(booking.artistEmail),
+                  ],
+                );
+              },
+            ),
     );
   }
 }

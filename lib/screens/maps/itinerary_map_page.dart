@@ -1,143 +1,198 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:smart_tourism/models/itinerary_item.dart';
+import 'package:smart_tourism/models/trip_stop.dart';
+import 'package:smart_tourism/screens/maps/base_map_widget.dart';
 
-class ItineraryMapPage extends StatefulWidget {
-  final String itineraryId;
+class ItineraryMapPage extends StatelessWidget {
+  const ItineraryMapPage({super.key, required String itineraryId})
+    : _itineraryId = itineraryId,
+      _stops = null,
+      _tiles = null;
 
-  const ItineraryMapPage({
+  ItineraryMapPage.generated({
     super.key,
-    required this.itineraryId,
-  });
+    required Itinerary itinerary,
+    Widget Function(BuildContext, VoidCallback)? tiles,
+  }) : _itineraryId = null,
+       _stops = itinerary.checkpoints.map(TripStop.checkpoint).toList(),
+       _tiles = tiles;
+
+  final String? _itineraryId;
+  final List<TripStop>? _stops;
+  final Widget Function(BuildContext, VoidCallback)? _tiles;
 
   @override
-  State<ItineraryMapPage> createState() => _ItineraryMapPageState();
+  Widget build(BuildContext context) {
+    final stops = _stops;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Trip map')),
+      body: stops != null
+          ? RouteMapContent(stops: stops, tiles: _tiles)
+          : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: FirebaseFirestore.instance
+                  .collection('itinerary_items')
+                  .where('itineraryId', isEqualTo: _itineraryId!)
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(
+                    child: Text('The saved trip could not be loaded.'),
+                  );
+                }
+                final data = snapshot.data;
+                if (data == null) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                return RouteMapContent(
+                  stops: [
+                    for (final doc in data.docs)
+                      TripStop.saved(doc.id, doc.data()),
+                  ],
+                );
+              },
+            ),
+    );
+  }
 }
 
-class _ItineraryMapPageState extends State<ItineraryMapPage> {
-  final MapController _mapController = MapController();
-  bool _didFitBounds = false;
+class RouteMapContent extends StatefulWidget {
+  const RouteMapContent({super.key, required this.stops, this.tiles});
+  final List<TripStop> stops;
+  final Widget Function(BuildContext, VoidCallback)? tiles;
 
-  void _fitBounds(List<LatLng> points) {
-    if (points.isEmpty || _didFitBounds) return;
+  @override
+  State<RouteMapContent> createState() => _RouteMapContentState();
+}
+
+class _RouteMapContentState extends State<RouteMapContent> {
+  bool _tilesFailed = false;
+
+  void _tileError() {
+    if (_tilesFailed) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _mapController.fitCamera(
-        CameraFit.bounds(
-          bounds: LatLngBounds.fromPoints(points),
-          padding: const EdgeInsets.all(60.0),
-        ),
-      );
-      setState(() {
-        _didFitBounds = true;
-      });
+      if (mounted && !_tilesFailed) setState(() => _tilesFailed = true);
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text("Itinerary Route Map"),
-      ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('itinerary_items')
-            .where('itineraryId', isEqualTo: widget.itineraryId)
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-            return const Center(
-              child: Text(
-                "No location checkpoints added to this itinerary yet.",
-                style: TextStyle(fontSize: 16),
-              ),
-            );
-          }
-
-          final docs = snapshot.data!.docs;
-          
-          // Sort items by day and slot/time
-          docs.sort((a, b) {
-            final int dayA = a['day'] ?? 1;
-            final int dayB = b['day'] ?? 1;
-            if (dayA != dayB) return dayA.compareTo(dayB);
-            final String slotA = a['timeSlot'] ?? '';
-            final String slotB = b['timeSlot'] ?? '';
-            return slotA.compareTo(slotB);
-          });
-
-          final List<LatLng> routePoints = [];
-          final List<Marker> mapMarkers = [];
-
-          for (int i = 0; i < docs.length; i++) {
-            final doc = docs[i];
-            final double lat = (doc['latitude'] as num).toDouble();
-            final double lon = (doc['longitude'] as num).toDouble();
-            final LatLng position = LatLng(lat, lon);
-            
-            routePoints.add(position);
-            
-            final String name = doc['shopName'] ?? 'Checkpoint';
-            final String details = "Day ${doc['day']} • ${doc['timeSlot']} • ₹${doc['price']}";
-
-            mapMarkers.add(
-              Marker(
-                point: position,
-                width: 40,
-                height: 40,
-                child: Tooltip(
-                  message: "$name\n$details",
-                  triggerMode: TooltipTriggerMode.tap,
-                  child: Icon(
-                    Icons.location_pin,
-                    color: i == 0 
-                        ? Colors.green 
-                        : (i == docs.length - 1 ? Colors.red : Colors.blueAccent),
-                    size: 36,
+    final stops = TripStop.inOrder(widget.stops);
+    final byPosition = <(double, double), List<TripStop>>{};
+    for (final stop in stops.where((stop) => stop.hasCoordinates)) {
+      (byPosition[(stop.latitude!, stop.longitude!)] ??= []).add(stop);
+    }
+    LatLng point(TripStop stop) => LatLng(stop.latitude!, stop.longitude!);
+    final distinct = byPosition.keys
+        .map((coords) => LatLng(coords.$1, coords.$2))
+        .toList();
+    final route = stops
+        .where((stop) => stop.hasCoordinates)
+        .map(point)
+        .toList();
+    final scheme = Theme.of(context).colorScheme;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
+      children: [
+        if (distinct.isNotEmpty) ...[
+          ClipRRect(
+            borderRadius: BorderRadius.circular(18),
+            child: SizedBox(
+              height: 300,
+              child: FlutterMap(
+                key: ValueKey(
+                  distinct.map((p) => '${p.latitude}/${p.longitude}').join('|'),
+                ),
+                options: MapOptions(
+                  initialCenter: distinct.first,
+                  initialZoom: 12,
+                  initialCameraFit: distinct.length > 1
+                      ? CameraFit.bounds(
+                          bounds: LatLngBounds.fromPoints(distinct),
+                          padding: const EdgeInsets.all(32),
+                          maxZoom: 15,
+                        )
+                      : null,
+                  interactionOptions: const InteractionOptions(
+                    flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
                   ),
                 ),
-              ),
-            );
-          }
-
-          // Trigger fitCamera once points load
-          if (routePoints.isNotEmpty) {
-            _fitBounds(routePoints);
-          }
-
-          final startCenter = routePoints.isNotEmpty ? routePoints.first : const LatLng(20.5937, 78.9629);
-
-          return FlutterMap(
-            mapController: _mapController,
-            options: MapOptions(
-              initialCenter: startCenter,
-              initialZoom: 12.0,
-            ),
-            children: [
-              TileLayer(
-                urlTemplate: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-                subdomains: const ['a', 'b', 'c'],
-              ),
-              PolylineLayer(
-                polylines: [
-                  Polyline(
-                    points: routePoints,
-                    color: Colors.blue.shade700,
-                    strokeWidth: 4.0,
+                children: [
+                  widget.tiles?.call(context, _tileError) ??
+                      openStreetMapTiles(onError: _tileError),
+                  if (distinct.length > 1)
+                    PolylineLayer(
+                      polylines: [
+                        Polyline(
+                          points: route,
+                          color: scheme.primary,
+                          strokeWidth: 3,
+                        ),
+                      ],
+                    ),
+                  MarkerLayer(
+                    markers: [
+                      for (final entry in byPosition.entries)
+                        Marker(
+                          width: 42,
+                          height: 42,
+                          point: LatLng(entry.key.$1, entry.key.$2),
+                          child: Tooltip(
+                            message: entry.value
+                                .map((item) => item.name)
+                                .join('\n'),
+                            triggerMode: TooltipTriggerMode.tap,
+                            child: Icon(
+                              entry.value.length > 1
+                                  ? Icons.location_on
+                                  : Icons.place,
+                              color: scheme.primary,
+                              size: 34,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
+                  const OpenStreetMapCredit(),
                 ],
               ),
-              MarkerLayer(markers: mapMarkers),
-            ],
-          );
-        },
-      ),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 10),
+            child: Text('Lines show stop order, not driving directions.'),
+          ),
+          if (_tilesFailed)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: Text(
+                  'The map tiles could not load. Your stops are still listed below.',
+                ),
+              ),
+            ),
+        ] else
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(15),
+              child: Text('No stops with a map location yet.'),
+            ),
+          ),
+        for (final stop in stops)
+          ListTile(
+            leading: const Icon(Icons.place_outlined),
+            title: Text(stop.name),
+            subtitle: Text(
+              [
+                if (stop.day != null) 'Day ${stop.day}',
+                stop.timeLabel,
+                if (!stop.hasCoordinates) 'No map location',
+              ].join(' · '),
+            ),
+          ),
+      ],
     );
   }
 }

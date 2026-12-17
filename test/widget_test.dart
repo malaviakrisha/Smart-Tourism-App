@@ -1,30 +1,72 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
 import 'package:smart_tourism/main.dart';
+import 'package:smart_tourism/models/itinerary_item.dart';
+import 'package:smart_tourism/screens/chatbot_page.dart';
+import 'package:smart_tourism/screens/maps/itinerary_map_page.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
-  });
+  testWidgets(
+    'app shell opens the planner and maps an itinerary without saving it first',
+    (tester) async {
+      await tester.pumpWidget(
+        MyApp(
+          home: ChatbotPage(
+            mapBuilder: (trip) => ItineraryMapPage.generated(
+              itinerary: trip,
+              tiles: (_, _) => const SizedBox.shrink(),
+            ),
+            lookup: (query, _) async => (
+              fromCache: false,
+              trip: Itinerary(
+                id: 'local-fixture',
+                destination: query.destination,
+                durationDays: query.durationDays,
+                budgetTier: query.budgetTier,
+                totalCost: 199.5,
+                isValid: true,
+                validationErrors: const [],
+                checkpoints: const [
+                  Checkpoint(
+                    id: 'kochi',
+                    name: 'Fort Kochi',
+                    latitude: 9.9658,
+                    longitude: 76.2421,
+                    cost: 199.5,
+                    recommendedHour: 'morning',
+                    dayNumber: 1,
+                    timeSlot: '09:00 - 11:00',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Plan a trip'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('trip-example-Kerala')));
+      final plan = find.text('Generate Route Itinerary');
+      await tester.ensureVisible(plan);
+      await tester.tap(plan);
+      await tester.pumpAndSettle();
+      expect(find.text('Trip to Kerala'), findsOneWidget);
+      expect(find.textContaining('₹199.50'), findsWidgets);
+      final map = find.text('View stops on map');
+      await tester.ensureVisible(map);
+      await tester.pump();
+      await tester.tap(map);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(ItineraryMapPage), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(ItineraryMapPage),
+          matching: find.text('Fort Kochi'),
+        ),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 }

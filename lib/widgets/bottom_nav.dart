@@ -1,153 +1,80 @@
 import 'package:flutter/material.dart';
-import 'package:smart_tourism/screens/admin/admin_booking_page.dart';
-import 'package:smart_tourism/screens/artist/artist_booking_page.dart';
-import 'package:smart_tourism/screens/artist/artist_feedback_page.dart';
-import 'package:smart_tourism/screens/user/tourist_booking_page.dart';
-import 'package:smart_tourism/screens/user/user_feedback_page.dart';
 
-// Import all destination pages
-import '../screens/marketplace_page.dart';
-import '../screens/artist/artist_payment_page.dart';
-import '../screens/admin/admin_dashboard_page.dart';
-import '../screens/admin/admin_feedback_questions_page.dart';
-import '../screens/user/itinerary/tourist_itinerary_page.dart';
+enum TravelRole { tourist, artist, admin }
 
-class BottomNavBar extends StatefulWidget {
-  final String role;
-  final Function(int)? onTabSelected;
-  final int selectedIndex;
+enum HomeTab {
+  home('Home', Icons.home_outlined, Icons.home_rounded),
+  trips('Trips', Icons.route_outlined, Icons.route_rounded),
+  shops('Shops', Icons.storefront_outlined, Icons.storefront_rounded),
+  bookings('Bookings', Icons.event_note_outlined, Icons.event_note_rounded),
+  dashboard('Overview', Icons.bar_chart_outlined, Icons.bar_chart_rounded),
+  feedback('Feedback', Icons.rate_review_outlined, Icons.rate_review_rounded);
 
+  const HomeTab(this.label, this.icon, this.activeIcon);
+  final String label;
+  final IconData icon;
+  final IconData activeIcon;
+}
+
+/// Selection belongs to the page showing the content. The bar never pushes routes.
+class BottomNavBar extends StatelessWidget {
   const BottomNavBar({
     super.key,
     required this.role,
-    this.onTabSelected,
-    required this.selectedIndex,
+    required this.selected,
+    required this.onSelected,
   });
 
-  @override
-  State<BottomNavBar> createState() => _BottomNavBarState();
-}
+  final TravelRole role;
+  final HomeTab selected;
+  final ValueChanged<HomeTab> onSelected;
 
-class _BottomNavBarState extends State<BottomNavBar> {
-  // Get all nav items based on role
-  List<BottomNavigationBarItem> _getItems() {
-    switch (widget.role.toLowerCase()) {
-      case 'tourist':
-        return const [
-          BottomNavigationBarItem(icon: Icon(Icons.store), label: "Marketplace"),
-          BottomNavigationBarItem(icon: Icon(Icons.map), label: "Itinerary"),
-          BottomNavigationBarItem(icon: Icon(Icons.chat), label: "Booking"),
-          BottomNavigationBarItem(icon: Icon(Icons.feedback), label: 'Feedback'),
-        ];
-      case 'artist':
-        return const [
-          BottomNavigationBarItem(icon: Icon(Icons.store), label: "Marketplace"),
-          BottomNavigationBarItem(icon: Icon(Icons.payment), label: "Payment"),
-          BottomNavigationBarItem(icon: Icon(Icons.chat), label: "Booking"),
-          BottomNavigationBarItem(icon: Icon(Icons.feedback), label: "Feedback"),
-        ];
-      case 'admin':
-        return const [
-          BottomNavigationBarItem(icon: Icon(Icons.store), label: "Marketplace"),
-          BottomNavigationBarItem(icon: Icon(Icons.dashboard), label: "Dashboard"),
-          BottomNavigationBarItem(icon: Icon(Icons.feedback), label: "Feedback"),
-          BottomNavigationBarItem(icon: Icon(Icons.chat), label: "Booking"),
-        ];
-      default:
-        return const [
-          BottomNavigationBarItem(icon: Icon(Icons.error), label: "Error"),
-        ];
-    }
-  }
-
-  // Navigation logic
-  void _navigateToPage(int index) {
-    final role = widget.role.toLowerCase();
-
-    Widget targetPage;
-
-    switch (role) {
-      case 'tourist':
-        switch (index) {
-          case 0:
-            targetPage = MarketplacePage(role: widget.role);
-            break;
-          case 1:
-            targetPage = TouristItineraryPage();
-            break;
-          case 2:
-            targetPage = TouristBookingsPage();
-            break;
-          case 3:
-            targetPage= UserFeedbackPage();
-            break;
-          default:
-            return;
-        }
-        break;
-
-      case 'artist':
-        switch (index) {
-          case 0:
-            targetPage = MarketplacePage(role: widget.role);
-            break;
-          case 1:
-            targetPage = const ArtistPaymentPage();
-            break;
-          case 2:
-            targetPage = ArtistBookingsPage();
-            break;
-          case 3:
-            targetPage= ArtistFeedbackPage();
-            break;
-          default:
-            return;
-        }
-        break;
-
-      case 'admin':
-        switch (index) {
-          case 0:
-            targetPage = MarketplacePage(role: widget.role);
-            break;
-          case 1:
-            targetPage = const AdminDashboardPage();
-            break;
-          case 2:
-            targetPage = const AdminFeedbackQuestionsPage();
-            break;
-          case 3:
-            targetPage = AdminBookingsPage();
-            break;
-          default:
-            return;
-        }
-        break;
-
-      default:
-        return;
-    }
-
-    // Replace current page with the new one
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (context) => targetPage),
-    );
-
-    if (widget.onTabSelected != null) widget.onTabSelected!(index);
-  }
+  static List<HomeTab> tabsFor(TravelRole role) => switch (role) {
+    TravelRole.tourist => const [
+      HomeTab.home,
+      HomeTab.trips,
+      HomeTab.shops,
+      HomeTab.bookings,
+    ],
+    TravelRole.artist => const [
+      HomeTab.home,
+      HomeTab.shops,
+      HomeTab.bookings,
+      HomeTab.feedback,
+    ],
+    TravelRole.admin => const [
+      HomeTab.home,
+      HomeTab.dashboard,
+      HomeTab.shops,
+      HomeTab.bookings,
+    ],
+  };
 
   @override
   Widget build(BuildContext context) {
-    return BottomNavigationBar(
-      items: _getItems(),
-      currentIndex: widget.selectedIndex,
-      selectedItemColor: Colors.deepPurple,
-      unselectedItemColor: Colors.grey,
-      type: BottomNavigationBarType.fixed,
-      onTap: _navigateToPage,
-      backgroundColor: Colors.white,
-      elevation: 10,
+    final tabs = tabsFor(role);
+    final narrow =
+        MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(12) > 15;
+    return NavigationBar(
+      selectedIndex: tabs.indexOf(selected),
+      height: 72,
+      labelBehavior: narrow
+          ? NavigationDestinationLabelBehavior.onlyShowSelected
+          : NavigationDestinationLabelBehavior.alwaysShow,
+      onDestinationSelected: (index) {
+        if (tabs[index] != selected) onSelected(tabs[index]);
+      },
+      destinations: [
+        for (final tab in tabs)
+          NavigationDestination(
+            key: ValueKey('tab-${tab.name}'),
+            icon: Icon(tab.icon),
+            selectedIcon: Icon(tab.activeIcon),
+            tooltip: tab.label,
+            label: tab.label,
+          ),
+      ],
     );
   }
 }

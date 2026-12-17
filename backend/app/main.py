@@ -14,7 +14,9 @@ app = FastAPI(
 # Adjust origins in production as needed
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # For cross-origin mobile clients and local dev
+    allow_origins=settings.WEB_ORIGINS,
+    allow_origin_regex=(r"https?://(?:localhost|127\.0\.0\.1)(?::[0-9]+)?"
+                        if settings.ENV == "development" else None),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -29,7 +31,8 @@ def startup_event():
 async def shutdown_event():
     # Close Redis client if open
     if upstash_redis_client.client:
-        await upstash_redis_client.client.close()
+        await upstash_redis_client.client.aclose()
+        upstash_redis_client.client = None
 
 @app.get("/")
 def read_root():

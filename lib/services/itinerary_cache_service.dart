@@ -1,29 +1,38 @@
 import 'dart:async';
-import 'dart:convert';
-import 'trip_query.dart';
-import 'dart:io';
-import 'package:http/http.dart' as http;
-import 'package:hive_flutter/hive_flutter.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:smart_tourism/services/backend_auth_service.dart';
-import 'package:smart_tourism/models/itinerary_item.dart';
 import 'package:flutter/foundation.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:http/http.dart' as http;
+
+import 'backend_auth_service.dart';
+import 'trip_query.dart';
+import 'trip_save_queue.dart';
 
 class ItineraryCacheService {
-  final Box _cacheBox = Hive.box('itineraries_cache');
-  final String _backendUrl = "http://127.0.0.1:7860"; // Update with actual server host url
-  
-  // Singleton instance
-  static final ItineraryCacheService instance = ItineraryCacheService._internal();
-  ItineraryCacheService._internal();
+  static final instance = ItineraryCacheService._();
+  ItineraryCacheService._();
 
-  Future<TripResult> getItinerary(TripQuery query, bool Function() active) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) {
-      throw const TripFailure('Sign in to plan your trip.');
-    }
-    bool current() => active() && FirebaseAuth.instance.currentUser?.uid == uid;
+  final Box _cacheBox = Hive.box('itineraries_cache');
+  String? get _uid => FirebaseAuth.instance.currentUser?.uid;
+
+  late final _queue = TripSaveQueue(
+    currentUid: () => _uid,
+    keys: () => _cacheBox.keys.whereType<String>(),
+    read: (key) => _cacheBox.get(key),
+    write: (key, value) => _cacheBox.put(key, value),
+    remove: (key) => _cacheBox.delete(key),
+    save: _persist,
+  );
+
+  Future<TripResult> getItinerary(
+    TripQuery query,
+    bool Function() active,
+  ) async {
+    final uid = _uid;
+    if (uid == null) throw const TripFailure('Sign in to plan your trip.');
+    bool current() => active() && _uid == uid;
     final result = await query.load(
       uid: uid,
       isCurrent: current,
@@ -32,138 +41,135 @@ class ItineraryCacheService {
       remove: (key) => _cacheBox.delete(key),
       send: () async {
         try {
-          final headers = await BackendAuthService.instance.getAuthHeaders();
-          if (!current()) throw StateError('Search or account changed.');
-          return await http.post(
-            Uri.parse("$_backendUrl/api/v1/itinerary/query"),
-            headers: headers,
-            body: jsonEncode(query.toJson()),
+          return await BackendAuthService.instance.postTrip(
+            uid,
+            query.toJson(),
+            current,
           );
         } on FirebaseAuthException catch (error) {
           if (error.code == 'network-request-failed') {
-            throw const SocketException('Offline');
+            throw http.ClientException('Offline');
           }
-          rethrow;
+          throw const TripFailure('Please sign in again to plan your trip.');
         }
       },
     );
     if (!current()) throw StateError('Search or account changed.');
     if (!result.fromCache && result.trip.isValid) {
-      unawaited(_backupToFirestore(result.trip));
+      try {
+        await _queue.enqueue(
+          PendingTrip.create(
+            uid,
+            'Trip to ${result.trip.destination}',
+            plan: result.trip,
+          ),
+        );
+        unawaited(syncPendingCreations());
+      } catch (_) {
+        if (current()) {
+          throw const TripFailure(
+            'The trip could not be saved on this device. Please retry.',
+          );
+        }
+      }
     }
+    if (!current()) throw StateError('Search or account changed.');
     return result;
   }
 
-  /// 🔹 OFFLINE UPDATE QUEUE & SYNCHRONIZER
-  /// Saves offline creations to local cache and queues them to sync back to Firestore when online.
   Future<void> queueOfflineItineraryCreation(String title) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) return;
-
-    final String localId = "offline_${DateTime.now().millisecondsSinceEpoch}";
-    final Map<String, dynamic> pendingData = {
-      'id': localId,
-      'touristId': uid,
-      'title': title,
-      'createdAt': DateTime.now().toIso8601String(),
-    };
-
-    // Save locally in offline list
-    final List<dynamic> currentOffline = _cacheBox.get('pending_sync_queue', defaultValue: []);
-    currentOffline.add(pendingData);
-    await _cacheBox.put('pending_sync_queue', currentOffline);
-
-    // Try to trigger synchronization immediately in background (if connection has recovered)
-    syncPendingCreations();
+    final uid = _uid;
+    if (uid == null) throw StateError('Sign in to save a trip.');
+    final trip = PendingTrip.create(uid, title);
+    await _queue.enqueue(trip);
+    unawaited(syncPendingCreations());
   }
 
-  /// Synchronize pending offline queues with Firestore
+  List<PendingTrip> pending(String uid) => _queue.pending(uid);
+
+  Stream<List<PendingTrip>> pendingChanges(String uid) async* {
+    yield pending(uid);
+    await for (final _ in _cacheBox.watch()) {
+      if (_uid != uid) return;
+      yield pending(uid);
+    }
+  }
+
   Future<void> syncPendingCreations() async {
-    final List<dynamic> queue = _cacheBox.get('pending_sync_queue', defaultValue: []);
-    if (queue.isEmpty) return;
-
-    final List<dynamic> remaining = [];
-    
-    for (var item in queue) {
-      try {
-        final Map<String, dynamic> data = Map<String, dynamic>.from(item);
-        
-        // Check internet connection
-        final lookup = await InternetAddress.lookup('google.com').timeout(const Duration(seconds: 4));
-        if (lookup.isNotEmpty && lookup[0].rawAddress.isNotEmpty) {
-          // Connected! Sync to Firestore
-          await FirebaseFirestore.instance.collection('itineraries').add({
-            'touristId': data['touristId'],
-            'title': data['title'],
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-          
-          // Successfully synced! Do not add to remaining list
-        } else {
-          remaining.add(item);
-        }
-      } catch (_) {
-        // Verification failed (offline) -> Keep in queue
-        remaining.add(item);
-      }
+    final uid = _uid;
+    if (uid == null) return;
+    try {
+      await _queue.sync(uid);
+    } catch (_) {
+      debugPrint('Trip sync paused; the saved copy will be retried.');
     }
-
-    await _cacheBox.put('pending_sync_queue', remaining);
   }
 
-  /// Centralized Backup of Itineraries and associated checkpoints to Cloud Firestore
-  Future<void> _backupToFirestore(Itinerary itinerary) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) return;
-
-    try {
-      final docRef = FirebaseFirestore.instance.collection('itineraries').doc(itinerary.id);
-      
-      // Save metadata
-      await docRef.set({
-        'touristId': uid,
-        'title': "Trip to ${itinerary.destination}",
-        'budgetTier': itinerary.budgetTier,
-        'durationDays': itinerary.durationDays,
-        'totalCost': itinerary.totalCost,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-
-      // Clear old checkpoints & write fresh ones
-      final itemColl = FirebaseFirestore.instance.collection('itinerary_items');
-      final query = await itemColl.where('itineraryId', isEqualTo: itinerary.id).get();
-      
-      // Batch deletion
-      final batch = FirebaseFirestore.instance.batch();
-      for (var doc in query.docs) {
-        batch.delete(doc.reference);
-      }
-      await batch.commit();
-
-      // Batch write new checkpoints
-      final writeBatch = FirebaseFirestore.instance.batch();
-      final int totalStops = itinerary.checkpoints.length;
-      final int stopsPerDay = (totalStops / itinerary.durationDays).ceil().clamp(1, 99);
-      for (int i = 0; i < itinerary.checkpoints.length; i++) {
-        final cp = itinerary.checkpoints[i];
-        final int dayNumber = (i ~/ stopsPerDay) + 1;
-        final doc = itemColl.doc();
-        writeBatch.set(doc, {
-          'itineraryId': itinerary.id,
-          'shopName': cp.name,
-          'latitude': cp.latitude,
-          'longitude': cp.longitude,
-          'price': cp.cost.toInt(),
-          'timeSlot': cp.recommendedHour,
-          'category': 'attraction',
-          'day': dayNumber,
-        });
-      }
-      await writeBatch.commit();
-      
-    } catch (e) {
-      // Fail silently, cache handles local availability
-      debugPrint("Firestore background backup failed: $e");
+  Future<void> _persist(PendingTrip item) async {
+    void checkOwner() {
+      if (_uid != item.uid) throw StateError('Account changed');
     }
+
+    checkOwner();
+    final db = FirebaseFirestore.instance;
+    final parent = db.collection('itineraries').doc(item.id);
+    final stops = db.collection('itinerary_items');
+    final plan = item.plan;
+
+    // Firestore transactions do not report success from the offline cache.
+    // The parent read serializes concurrent retries; the write is all-or-none.
+    await db.runTransaction<void>(
+      (tx) async {
+        checkOwner();
+        final snapshot = await tx.get(parent);
+        checkOwner();
+        final previous = snapshot.data();
+        if (previous != null && previous['touristId'] != item.uid) {
+          throw StateError('Saved trip belongs to a different account');
+        }
+        if (previous?['saveRevision'] == item.revision) return;
+        if (previous != null && plan == null) return;
+
+        final count = previous?['generatedCount'];
+        final oldCount = count is int && count >= 0 && count <= 48 ? count : 0;
+        final freshCount = plan?.checkpoints.length ?? 0;
+        // Verify ownership of any surplus slot before removing it. Never clean
+        // up pre-versioned, unlabelled items or manual stops on regeneration.
+        final obsolete = <DocumentReference<Map<String, dynamic>>>[];
+        for (var i = freshCount; i < oldCount; i++) {
+          final ref = stops.doc(item.stopId(i));
+          final old = (await tx.get(ref)).data();
+          if (old?['source'] == 'planner' &&
+              old?['itineraryId'] == item.id &&
+              old?['touristId'] == item.uid) {
+            obsolete.add(ref);
+          }
+        }
+        checkOwner();
+        tx.set(parent, {
+          'touristId': item.uid,
+          'saveRevision': item.revision,
+          if (previous?['title'] == null) 'title': item.title,
+          if (previous?['createdAt'] == null)
+            'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+          if (plan != null) ...{
+            'source': 'planner',
+            'budgetTier': plan.budgetTier,
+            'durationDays': plan.durationDays,
+            'totalCost': plan.totalCost,
+            'generatedCount': freshCount,
+          },
+        }, SetOptions(merge: true));
+        for (final ref in obsolete) {
+          tx.delete(ref);
+        }
+        for (var i = 0; i < freshCount; i++) {
+          tx.set(stops.doc(item.stopId(i)), item.generatedStop(i));
+        }
+      },
+      timeout: const Duration(seconds: 12),
+      maxAttempts: 2,
+    );
   }
 }

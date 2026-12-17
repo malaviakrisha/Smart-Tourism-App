@@ -1,123 +1,104 @@
-from fastapi import Request, HTTPException, Security, status
-from fastapi.security import APIKeyCookie
-import jwt
-import httpx
-import logging
+"""Validate Firebase identities and issue short-lived, individually revocable sessions."""
+import hashlib
+import secrets
 from datetime import datetime, timedelta, timezone
+
+import httpx
+import jwt
+from cryptography.x509 import load_pem_x509_certificate
+from fastapi import HTTPException, Request
+
 from app.core.config import settings
 from app.core.redis import upstash_redis_client
 
-logger = logging.getLogger("app.core.security")
-
 JWT_COOKIE_NAME = "secure_access_token"
-cookie_sec = APIKeyCookie(name=JWT_COOKIE_NAME, auto_error=False)
+_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
+
 
 async def verify_firebase_and_issue_cookie(firebase_token: str) -> str:
-    """Validates incoming Firebase token and signs a secure, backend-controlled JWT."""
-    async with httpx.AsyncClient() as client:
-        # Query Google's public certificates to verify token authenticity
-        certs_url = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
-        try:
-            response = await client.get(certs_url)
-            public_certs = response.json()
-        except Exception as e:
-            logger.error(f"Failed to fetch Google public certs: {e}")
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Authentication provider service unavailable."
-            )
-     
     try:
-        # Decode and verify the signature using the retrieved certificate keys
         header = jwt.get_unverified_header(firebase_token)
         kid = header.get("kid")
-        if not kid or kid not in public_certs:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED, 
-                detail="Invalid token identity key."
-            )
-         
-        # Google Firebase ID tokens use RS256 algorithm
-        from cryptography.x509 import load_pem_x509_certificate
-        cert_str = public_certs[kid]
-        cert_obj = load_pem_x509_certificate(cert_str.encode("utf-8"))
-        public_key = cert_obj.public_key()
-        
+        if not isinstance(kid, str) or not kid or header.get("alg") != "RS256":
+            raise jwt.InvalidTokenError()
+    except jwt.PyJWTError as exc:
+        raise HTTPException(401, "Invalid sign-in token.") from exc
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(_CERTS_URL)
+            response.raise_for_status()
+            certs = response.json()
+        if not isinstance(certs, dict) or not certs:
+            raise ValueError("Missing provider certificates")
+        if kid not in certs:
+            raise HTTPException(401, "Please sign in again.")
+        public_key = load_pem_x509_certificate(certs[kid].encode()).public_key()
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(503, "Sign-in provider unavailable. Please retry.") from exc
+
+    try:
         decoded = jwt.decode(
-            firebase_token,  
-            public_key,  
-            algorithms=["RS256"],  
+            firebase_token, public_key, algorithms=["RS256"],
             audience=settings.FIREBASE_PROJECT_ID,
-            leeway=120
+            issuer=f"https://securetoken.google.com/{settings.FIREBASE_PROJECT_ID}",
+            options={"require": ["sub", "exp", "iat", "auth_time"]},
         )
-    except jwt.PyJWTError as e:
-        logger.warning(f"Firebase token validation failed: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, 
-            detail=f"Signature validation failed: {str(e)}"
-        )
-         
-    # Generate custom server-signed JWT access token
-    expire = datetime.now(timezone.utc) + timedelta(hours=settings.ACCESS_TOKEN_EXPIRE_HOURS)
-    server_payload = {
-        "sub": decoded["sub"],
-        "email": decoded.get("email"),
-        "exp": int(expire.timestamp())
-    }
-    encoded_jwt = jwt.encode(server_payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
-    return encoded_jwt
+        uid = decoded["sub"]
+        if (not isinstance(uid, str) or not 1 <= len(uid) <= 128
+                or not isinstance(decoded["auth_time"], int)
+                or decoded["auth_time"] > datetime.now(timezone.utc).timestamp()):
+            raise jwt.InvalidTokenError()
+    except (jwt.PyJWTError, ValueError, TypeError) as exc:
+        raise HTTPException(401, "Please sign in again.") from exc
+
+    now = datetime.now(timezone.utc)
+    return jwt.encode({
+        "sub": uid, "jti": secrets.token_urlsafe(24), "iat": now,
+        "exp": now + timedelta(hours=settings.ACCESS_TOKEN_EXPIRE_HOURS),
+    }, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def session_token(request: Request) -> str | None:
+    """An explicit mobile session wins over an older browser cookie."""
+    auth = request.headers.get("Authorization")
+    if auth is not None:
+        scheme, _, token = auth.partition(" ")
+        if scheme.lower() != "bearer" or not token.strip():
+            raise HTTPException(401, "Supply a valid bearer session.")
+        return token.strip()
+    return request.cookies.get(JWT_COOKIE_NAME)
+
+
+def decode_session(token: str) -> dict:
+    payload = jwt.decode(
+        token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM],
+        options={"require": ["exp", "sub", "jti", "iat"]},
+    )
+    if not isinstance(payload["sub"], str) or not payload["sub"]:
+        raise jwt.InvalidTokenError()
+    return payload
+
+
+def revocation_key(token: str) -> str:
+    # Do not send reusable credentials to the session store.
+    return "blacklist:" + hashlib.sha256(token.encode()).hexdigest()
+
 
 async def invalidate_jwt_session(token: str, expiration_epoch: int):
-    """Adds the token's signature to the Upstash Redis blacklist database."""
-    current_time = int(datetime.now(timezone.utc).timestamp())
-    remaining_ttl = expiration_epoch - current_time
-    if remaining_ttl > 0:
-        # Store key with auto-expiry corresponding to remaining life
-        await upstash_redis_client.setex(f"blacklist:{token}", remaining_ttl, "revoked")
+    ttl = int(expiration_epoch) - int(datetime.now(timezone.utc).timestamp())
+    if ttl > 0:
+        await upstash_redis_client.setex(revocation_key(token), ttl, "revoked")
+
 
 async def get_current_user(request: Request) -> str:
-    """Dependency to check and retrieve the current authenticated user ID from secure cookies."""
-    token = request.cookies.get(JWT_COOKIE_NAME)
+    token = session_token(request)
     if not token:
-        # Check Authorization header as fallback if cookies aren't used (useful for web sockets and API tests)
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header.split(" ")[1]
-            
-    if not token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing access token."
-        )
-        
-    # Check blacklist in Redis
-    is_revoked = await upstash_redis_client.get(f"blacklist:{token}")
-    if is_revoked:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session has been logged out/revoked."
-        )
-        
+        raise HTTPException(401, "Missing access token.")
     try:
-        payload = jwt.decode(
-            token,
-            settings.JWT_SECRET_KEY,
-            algorithms=[settings.JWT_ALGORITHM]
-        )
-        user_id: str = payload.get("sub")
-        if user_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token payload."
-            )
-        return user_id
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token signature has expired."
-        )
-    except jwt.PyJWTError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials."
-        )
+        payload = decode_session(token)
+    except (jwt.PyJWTError, ValueError, TypeError) as exc:
+        raise HTTPException(401, "Invalid or expired session.") from exc
+    if await upstash_redis_client.get(revocation_key(token)):
+        raise HTTPException(401, "Session has been signed out.")
+    return payload["sub"]

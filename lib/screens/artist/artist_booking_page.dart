@@ -1,118 +1,174 @@
-import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import './artist_payment_page.dart';
+import 'package:flutter/material.dart';
+
+import '../../models/booking_model.dart';
+import '../../services/booking_service.dart';
+import '../../utils/plan_utils.dart';
+import '../../widgets/booking_list.dart';
+import 'artist_payment_page.dart';
 
 class ArtistBookingsPage extends StatefulWidget {
-  const ArtistBookingsPage({Key? key}) : super(key: key);
+  const ArtistBookingsPage({super.key});
 
   @override
   State<ArtistBookingsPage> createState() => _ArtistBookingsPageState();
 }
 
 class _ArtistBookingsPageState extends State<ArtistBookingsPage> {
-  final uid = FirebaseAuth.instance.currentUser!.uid;
+  final Set<String> _acting = {};
+  String? _uid;
+  Stream<List<Booking>>? _stream;
+  ArtistDemoAccess? _access;
 
-  bool isPlanActive(Timestamp? paidAt, int? durationDays) {
-    if (paidAt == null || durationDays == null) return false;
-    final expiryDate = paidAt.toDate().add(Duration(days: durationDays));
-    return DateTime.now().isBefore(expiryDate);
+  @override
+  void initState() {
+    super.initState();
+    _uid = FirebaseAuth.instance.currentUser?.uid;
+    if (_uid case final uid?) {
+      _stream = BookingService().watchArtist(uid);
+      _access = ArtistDemoAccess.instance();
+    }
   }
-  Future<void> _checkPlan() async{
-    final uid = FirebaseAuth.instance.currentUser!.uid;
-    final userDoc = await FirebaseFirestore.instance
-        .collection('users')
-        .doc(uid)
-        .get();
 
-    final paidAt = userDoc['paidAt'];
-    final duration = userDoc['planDurationDays'];
+  bool _current(String uid) =>
+      mounted &&
+      FirebaseAuth.instance.currentUser?.uid == uid &&
+      (_access?.isActive(uid) ?? false);
 
-    if (!isPlanActive(paidAt, duration)) {
-      showDialog(
-        context: context,
-        builder: (_) => AlertDialog(
-          title: const Text("Plan Expired"),
-          content: const Text("Please renew your plan to continue"),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const ArtistPaymentPage(),
-                  ),
-                );
-              },
-              child: const Text("Renew"),
+  Future<void> _decide(Booking booking, String uid, bool accept) async {
+    if (!_current(uid) || !_acting.add(booking.id)) return;
+    setState(() {});
+    try {
+      if (accept) {
+        final agreed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Accept booking?'),
+            content: const Text(
+              'The traveller will be able to see the name and email from your artist profile.',
             ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Accept'),
+              ),
+            ],
+          ),
+        );
+        if (agreed != true || !_current(uid)) return;
+      }
+      final changed = await BookingService().decide(
+        bookingId: booking.id,
+        artistId: uid,
+        accept: accept,
+        isCurrent: () => _current(uid),
       );
-      return;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              changed
+                  ? (accept ? 'Booking accepted.' : 'Booking declined.')
+                  : 'That request is no longer pending.',
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not update this booking. Try again.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _acting.remove(booking.id));
     }
   }
 
   @override
-  @override
-  void initState() {
-    super.initState();
-    _checkPlan();
-  }
   Widget build(BuildContext context) {
+    final uid = _uid;
+    final stream = _stream;
+    final access = _access;
     return Scaffold(
-      appBar: AppBar(title: const Text("Booking Requests")),
-      body: StreamBuilder(
-        stream: FirebaseFirestore.instance
-            .collection('booking_requests')
-            .where('artistId', isEqualTo: uid)
-            .snapshots(),
-        builder: (context, snap) {
-          if (!snap.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final docs = snap.data!.docs;
-
-          return ListView.builder(
-            itemCount: docs.length,
-            itemBuilder: (context, index) {
-              final booking = docs[index];
-
-              return Card(
-                child: ListTile(
-                  title: Text(booking['shopName']),
-                  subtitle: Text("Status: ${booking['status']}"),
-                  trailing: booking['status'] == 'pending'
-                      ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.check,
-                            color: Colors.green),
-                        onPressed: () {
-                          booking.reference
-                              .update({'status': 'accepted'});
-                        },
+      appBar: AppBar(title: const Text('Booking requests')),
+      body: uid == null || stream == null || access == null
+          ? const Center(child: Text('Sign in to see your booking requests.'))
+          : StreamBuilder<bool>(
+              stream: access.watch(uid),
+              builder: (context, snapshot) {
+                final active = access.isActive(uid);
+                return Column(
+                  children: [
+                    if (!active)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                        child: Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                const Text(
+                                  'Simulate payment to unlock booking decisions. No charge.',
+                                ),
+                                TextButton(
+                                  onPressed: () => Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => const ArtistPaymentPage(),
+                                    ),
+                                  ),
+                                  child: const Text('Open demo access'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
-                      IconButton(
-                        icon: const Icon(Icons.close,
-                            color: Colors.red),
-                        onPressed: () {
-                          booking.reference
-                              .update({'status': 'rejected'});
-                        },
+                    Expanded(
+                      child: BookingList(
+                        stream: stream,
+                        empty: 'No booking requests yet.',
+                        onRetry: () => setState(
+                          () => _stream = BookingService().watchArtist(uid),
+                        ),
+                        details: (booking) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Traveller: ${booking.touristName}'),
+                            if (active && booking.canRespond(uid))
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  FilledButton(
+                                    onPressed: _acting.contains(booking.id)
+                                        ? null
+                                        : () => _decide(booking, uid, true),
+                                    child: const Text('Accept'),
+                                  ),
+                                  OutlinedButton(
+                                    onPressed: _acting.contains(booking.id)
+                                        ? null
+                                        : () => _decide(booking, uid, false),
+                                    child: const Text('Decline'),
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
                       ),
-                    ],
-                  )
-                      : null,
-                ),
-              );
-            },
-          );
-        },
-      ),
+                    ),
+                  ],
+                );
+              },
+            ),
     );
   }
 }

@@ -20,7 +20,7 @@ def planner(monkeypatch):
     monkeypatch.setattr(settings, "GROQ_API_KEY", "")
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
     monkeypatch.setattr(qdrant_service, "client", None)
-    monkeypatch.setattr(travel_graph, "check_vendor_availability", lambda name, slot: True)
+    monkeypatch.setattr(travel_graph, "check_vendor_slots", lambda slots: dict.fromkeys(slots, True))
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: "local-fixture")
     with TestClient(app) as client:
         yield client
@@ -107,6 +107,7 @@ def test_cloud_can_only_reorder_the_same_48_places(planner, monkeypatch):
         CataloguePoint({"name": "Invented Kerala hotel"}),
         CataloguePoint({"name": "Fort Kochi", "lat": 30, "lon": 78, "price_estimate": 1}),
     ]
+    monkeypatch.setenv("SMART_TOURISM_CLOUD_RANKING", "1")
     monkeypatch.setattr(qdrant_service, "client", cloud)
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "test")
     monkeypatch.setattr("app.services.qdrant_service.get_query_embedding", lambda query: [0] * 768)

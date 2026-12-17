@@ -1,110 +1,70 @@
-# Smart Tourism: Zero-Cost Agentic Travel Assistant (RAG)
+# Smart Tourism App
 
-Welcome to **Smart Tourism**, a secure, tiered, and highly decoupled microservices-based mobile travel assistant. The application is designed to operate on extremely constrained developer hardware (e.g. dual-core i3, 20 GB disk space) with a strict zero-cost (₹0) operational budget. It offloads all heavy vector storage, index compilation, and LLM reasoning to permanent cloud free tiers (Qdrant Cloud, Upstash Redis, Groq LPU, Google Gemini).
+A Flutter travel planner, tourist marketplace and artist workspace with a FastAPI backend. The itinerary uses the same **48 curated attractions** across India. Suggestions, budget choices and matching work with the local catalogue. No new attraction source, Google Maps key, payment provider or billing setup is required.
 
-The interactive AI voice agent and Twilio telephony pipeline are intentionally deferred to a future **Phase 2**, allowing this repository to serve as a complete, demonstratable, production-ready travel assistant portfolio project today.
+- **Tourists:** search supported places, prioritize interests, save trips, open route overviews, browse listings and follow booking status.
+- **Artists:** manage listings and assigned requests. **Simulate payment** is a labelled demo, not a transaction. It unlocks controls only for the signed-in artist on that device and never creates a paid receipt.
+- **Admins:** review activity, bookings and feedback. Public registration never grants admin rights.
+- **Maps:** OpenStreetMap only. The line connects stops in order; it is not a driving route. Photos are optional and use a bounded thumbnail on the listing; existing HTTPS images remain readable.
 
----
+## Local setup
 
-## 🏛️ System Architecture
+Use a recent stable Flutter SDK that supports the Dart version in `pubspec.yaml`, and Python 3.11 or 3.12. A live Firebase account is **not** required for the test suites.
 
-Traditional architectures rely on direct mobile-client-to-database connections, exposing operational schemas and access keys to the client runtime. This system implements a highly secure, tiered microservices pattern:
+### 1. Start the local planner
 
-```mermaid
-graph TD
-    A[Flutter Client] -->|HTTPS Requests with Backend JWT| B[Stateless FastAPI Middleware]
-    A -->|Offline Mode| C[(Hive Local Cache)]
-    B -->|Firebase Token Validation| D[Google Public Certs]
-    B -->|Stateless Session Invalidations| E[(Upstash Redis Blacklist)]
-    B -->|Dense Spatial RAG Search| F[(Qdrant Cloud Vector DB)]
-    B -->|Capacity & Seating Audits| G[(Google Cloud Firestore)]
-    B -->|Resilient Failover Route| H[Groq Llama 3 / Gemini 3.1 LLM]
-    H -->|Loops Back on Rejection| B
-    B -->|Structured Checkpoints List| A
-```
+From `backend/`:
 
----
-
-## 🌟 Key Features
-
-1. **Secure Tiered Authentication**: Exchanges Firebase ID tokens for custom server-signed JWT tokens using Google's public certificates. Active sessions are revoked statelessly via an Upstash Redis blacklist.
-2. **LangGraph Multi-Agent Reasoning**: Orchestrates a 2-node graph with a `Planner` node (Queries Qdrant vector database for RAG context) and a `Validator` node (Audits pricing and capacities against live Firestore vendor configurations, re-routing back to the Planner if checks fail).
-3. **Resilient LLM Gateway**: Consumes Groq Llama 3.1 8B Instant $\rightarrow$ falls back to Gemini 3.1 Flash-Lite $\rightarrow$ falls back to local rule-based templated generation, utilizing exponential backoff on HTTP 429 errors.
-4. **OpenStreetMap Route Plotting**: Plots sequential checkpoints, connects route coordinates using polylines, and adjusts the camera bounds dynamically using open-source, free OpenStreetMap tiles (`flutter_map`).
-5. **Offline-First Caching**: Implements a transparent Hive database local cache. Toggle airplane mode to instantly read cached travel itineraries with visual warning banners. Updates queued while offline synchronize automatically when connectivity recovers.
-6. **Mobile Bundle Shrinkage**: Configured Gradle Kotlin DSL to run ABI Splitting and ProGuard class-shrinking, keeping release sizes under 15 MB.
-
----
-
-## 📂 Project Structure
-
-```plaintext
-smart_tourism/
-├── android/                   # Android build pipelines (split release, ProGuard)
-├── backend/                   # FastAPI stateless middleware microservices
-│   ├── app/
-│   │   ├── agents/            # LangGraph routing, travel graph, LLM failover gateway
-│   │   ├── api/               # Endpoint controllers (JWT auth, Pydantic itineraries)
-│   │   ├── core/              # Config, security dependencies, Redis blacklist
-│   │   ├── services/          # Real Qdrant spatial searches, Firestore capacity checks
-│   │   └── main.py            # ASGI application startup
-│   ├── scripts/               # Standalone database seeders
-│   └── tests/                 # Complete Pytest unit and integration test suite
-├── lib/                       # Flutter client source code (Riverpod state, Hive cache)
-│   ├── models/                # Checkpoint & Itinerary serialized data models
-│   ├── screens/               # Stepper timeline chatbot UI, Google Maps page
-│   └── services/              # Offline synchronizers, backend auth helpers
-└── pubspec.yaml               # Client package dependencies
-```
-
----
-
-## 🚀 Setup & Deployment
-
-Detailed steps to boot and test the entire system are provided below:
-
-### 1. Backend Secrets Configuration
-Copy the template configuration file to configure secrets:
 ```bash
-cd backend
-cp .env.example .env
+python -m venv .venv
+# Activate .venv (PowerShell: .\.venv\Scripts\Activate.ps1; macOS/Linux: source .venv/bin/activate)
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 7860
 ```
-Open `backend/.env` and enter your credentials (see [Secrets Guide](file:///C:/Users/malav/.gemini/antigravity/brain/e06c7015-c591-4182-84a9-e3e3a454f92a/deployment_secrets_guide.md) for instructions on how to get them):
-* `QDRANT_HOST` & `QDRANT_API_KEY` (Qdrant Cloud free cluster)
-* `GEMINI_API_KEY` (Google AI Studio)
-* `GROQ_API_KEY` (Groq Developer Console)
-* `REDIS_URL` (Upstash serverless Redis)
-* `FIREBASE_PROJECT_ID` (Firebase developer console)
 
-### 2. Standalone Vector Seeding
-Seed your Qdrant Vector database with real Uttarakhand tourism checkpoints:
+The API health check is at `http://127.0.0.1:7860/`, and the OpenAPI docs are at `http://127.0.0.1:7860/docs`. For local development the API needs no analytics, catalogue, AI, Qdrant or Redis credentials. It generates an ephemeral signing key and uses process-local session revocations when a shared Redis store is not configured, so restarting it also signs out API sessions.
+
+### 2. Run Flutter
+
+From the repository root:
+
 ```bash
-python scripts/seed_qdrant.py
+flutter pub get --enforce-lockfile
+flutter run -d chrome --dart-define=BACKEND_URL=http://127.0.0.1:7860
 ```
 
-### 3. Running Backend Tests
-Execute the Pytest suite to verify the authentication endpoints, Qdrant payload schemas, and LangGraph planner/validator re-routing:
+For Android on the same computer, use `adb reverse tcp:7860 tcp:7860` before the run (or use your emulator's documented host address and keep the test server bound to an appropriate interface). The default development backend is localhost; a release build requires an explicit HTTPS `BACKEND_URL`. Do not put API keys or private tokens in dart-defines.
+
+Flutter authenticates against the configured Firebase project. Use your authorized test account/project if you want a real login; backend `FIREBASE_PROJECT_ID` and Flutter Firebase options must agree. Local app tests inject fixture users, messages and lists, rather than writing to the real project. Production that accepts real user data still requires separately reviewed deployed Firestore access rules and environment settings. Never deploy demo permissions.
+
+### 3. Verify without editing real data
+
+From `backend/`:
+
 ```bash
-pytest tests/
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+python -m scripts.export_flutter_catalogue --check
+python -m scripts.seed_qdrant --dry-run
 ```
 
-### 4. Running the Backend Server
+From the repository root:
+
 ```bash
-uvicorn app.main:app --host 0.0.0.0 --port 7860 --reload
+flutter analyze
+flutter test --no-pub
+flutter build web --no-web-resources-cdn --dart-define=BACKEND_URL=https://backend.invalid
 ```
-Open `http://127.0.0.1:7860/docs` in your browser to inspect and interact with the Swagger API documentation.
 
-### 5. Client Android Configuration
-1. Open `android/app/src/main/AndroidManifest.xml` and insert your Google Maps API Key:
-   ```xml
-   <meta-data 
-       android:name="com.google.android.geo.API_KEY"
-       android:value="YOUR_GOOGLE_MAPS_API_KEY"/>
-   ```
-2. Place your Firebase app configuration file `google-services.json` inside the `android/app/` directory.
+The last command only checks compilation with an intentionally invalid backend address; it is not a functional deployment. To check the main flow on a configured target: sign in with a test user, search **Kerala** for three days at **Budget**, and look for the four Kerala stops with a ₹2,300 estimated total. Open the map, clear the destination, try a budget or interest change, and confirm no unrelated old result appears. Try a no-match destination and a stop price with paise. Test role screens with separate synthetic or approved test users, never production data.
 
-### 6. Booting the Flutter App
-Run the Flutter client in release mode to verify ABI splits and shrinking optimizations:
-```bash
-flutter run --release
-```
+For Android app distribution, supply separate authorized signing credentials. Do not commit keystores, do not sign releases with debug keys, and do not distribute an unsigned artifact. Local debug builds do not need release signing. A build on one platform does not validate all devices.
+
+## Optional backend settings
+
+`backend/.env.example` documents the available toggles. Leave both cloud toggles off for free local use.
+
+- `SMART_TOURISM_CLOUD_RANKING=1` explicitly enables optional ranking services when configured. They can reorder eligible records, not add places or set prices.
+- `SMART_TOURISM_CHECK_AVAILABILITY=1` permits optional read-only vendor slot lookups with authorized credentials. Without a confirmed slot, the planner says availability was not verified; it never makes reservations or writes vendor inventory.
+- The seed command defaults to a **dry run**. Do not use `--apply` for local app setup or tests. It needs separate authorization and creates only a new collection; it refuses an existing destination collection.
+- In a separately approved production environment, set `ENV=production`, a random `JWT_SECRET_KEY` of at least 32 bytes, shared `REDIS_URL`, the right `FIREBASE_PROJECT_ID`, and explicit HTTPS `WEB_ORIGINS` for the browser app. Use a free or self-hosted configuration within its limits; do not turn on billing.

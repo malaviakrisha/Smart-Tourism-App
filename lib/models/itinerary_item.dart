@@ -5,37 +5,42 @@ class Checkpoint {
   final double longitude;
   final double cost;
   final String recommendedHour;
+  final int? dayNumber;
+  final String? timeSlot;
 
-  Checkpoint({
+  const Checkpoint({
     required this.id,
     required this.name,
     required this.latitude,
     required this.longitude,
     required this.cost,
     required this.recommendedHour,
+    this.dayNumber,
+    this.timeSlot,
   });
 
-  factory Checkpoint.fromMap(Map<String, dynamic> map) {
-    return Checkpoint(
-      id: map['id'] ?? '',
-      name: map['name'] ?? '',
-      latitude: (map['latitude'] as num?)?.toDouble() ?? 0.0,
-      longitude: (map['longitude'] as num?)?.toDouble() ?? 0.0,
-      cost: (map['cost'] as num?)?.toDouble() ?? 0.0,
-      recommendedHour: map['recommended_hour'] ?? map['recommendedHour'] ?? '',
-    );
-  }
+  factory Checkpoint.fromMap(Map<String, dynamic> map) => Checkpoint(
+    id: map['id'] as String? ?? '',
+    name: map['name'] as String? ?? '',
+    latitude: (map['latitude'] as num?)?.toDouble() ?? double.nan,
+    longitude: (map['longitude'] as num?)?.toDouble() ?? double.nan,
+    cost: (map['cost'] as num?)?.toDouble() ?? 0,
+    recommendedHour:
+        (map['recommended_hour'] ?? map['recommendedHour']) as String? ?? '',
+    dayNumber: (map['day_number'] ?? map['dayNumber']) as int?,
+    timeSlot: (map['time_slot'] ?? map['timeSlot']) as String?,
+  );
 
-  Map<String, dynamic> toMap() {
-    return {
-      'id': id,
-      'name': name,
-      'latitude': latitude,
-      'longitude': longitude,
-      'cost': cost,
-      'recommended_hour': recommendedHour,
-    };
-  }
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'name': name,
+    'latitude': latitude.isFinite ? latitude : null,
+    'longitude': longitude.isFinite ? longitude : null,
+    'cost': cost,
+    'recommended_hour': recommendedHour,
+    if (dayNumber != null) 'day_number': dayNumber,
+    if (timeSlot != null) 'time_slot': timeSlot,
+  };
 }
 
 class Itinerary {
@@ -47,8 +52,10 @@ class Itinerary {
   final List<Checkpoint> checkpoints;
   final bool isValid;
   final List<String> validationErrors;
+  final bool availabilityVerified;
+  final String? availabilityNote;
 
-  Itinerary({
+  const Itinerary({
     required this.id,
     required this.destination,
     required this.durationDays,
@@ -57,31 +64,42 @@ class Itinerary {
     required this.checkpoints,
     required this.isValid,
     required this.validationErrors,
+    this.availabilityVerified = false,
+    this.availabilityNote,
   });
 
   factory Itinerary.fromMap(String id, Map<String, dynamic> map) {
-    final List<dynamic> checkpointsRaw = map['checkpoints'] ?? [];
+    final checkpointsRaw = map['checkpoints'] as List? ?? const [];
     return Itinerary(
       id: id,
-      destination: map['destination'] ?? '',
-      durationDays: map['duration_days'] ?? map['durationDays'] ?? 1,
-      budgetTier: map['budget_tier'] ?? map['budgetTier'] ?? 'budget',
-      totalCost: (map['total_cost'] as num?)?.toDouble() ?? (map['totalCost'] as num?)?.toDouble() ?? 0.0,
-      checkpoints: checkpointsRaw.map((e) => Checkpoint.fromMap(Map<String, dynamic>.from(e))).toList(),
-      isValid: map['is_valid'] ?? map['isValid'] ?? true,
-      validationErrors: List<String>.from(map['validation_errors'] ?? map['validationErrors'] ?? []),
+      destination: map['destination'] as String? ?? '',
+      durationDays: (map['duration_days'] ?? map['durationDays']) as int? ?? 1,
+      budgetTier:
+          (map['budget_tier'] ?? map['budgetTier']) as String? ?? 'budget',
+      totalCost:
+          ((map['total_cost'] ?? map['totalCost']) as num?)?.toDouble() ?? 0,
+      checkpoints: [
+        for (final item in checkpointsRaw)
+          Checkpoint.fromMap(Map<String, dynamic>.from(item as Map)),
+      ],
+      isValid: (map['is_valid'] ?? map['isValid']) as bool? ?? true,
+      validationErrors: List<String>.from(
+        map['validation_errors'] ?? map['validationErrors'] ?? const [],
+      ),
+      availabilityVerified: map['availability_verified'] == true,
+      availabilityNote: map['availability_note'] as String?,
     );
   }
 
-  Map<String, dynamic> toMap() {
-    return {
-      'destination': destination,
-      'duration_days': durationDays,
-      'budget_tier': budgetTier,
-      'total_cost': totalCost,
-      'checkpoints': checkpoints.map((e) => e.toMap()).toList(),
-      'is_valid': isValid,
-      'validation_errors': validationErrors,
-    };
-  }
+  Map<String, dynamic> toMap() => {
+    'destination': destination,
+    'duration_days': durationDays,
+    'budget_tier': budgetTier,
+    'total_cost': totalCost,
+    'checkpoints': checkpoints.map((checkpoint) => checkpoint.toMap()).toList(),
+    'is_valid': isValid,
+    'validation_errors': validationErrors,
+    'availability_verified': availabilityVerified,
+    if (availabilityNote != null) 'availability_note': availabilityNote,
+  };
 }

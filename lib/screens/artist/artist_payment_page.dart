@@ -1,95 +1,98 @@
-import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+
+import '../../utils/plan_utils.dart';
 
 class ArtistPaymentPage extends StatefulWidget {
-  const ArtistPaymentPage({super.key});
+  const ArtistPaymentPage({
+    super.key,
+    this.artistId,
+    this.access,
+    this.onActivated,
+  });
+
+  final String? artistId;
+  final ArtistDemoAccess? access;
+  final VoidCallback? onActivated;
 
   @override
   State<ArtistPaymentPage> createState() => _ArtistPaymentPageState();
 }
 
 class _ArtistPaymentPageState extends State<ArtistPaymentPage> {
-  bool _loading = false;
+  bool _busy = false;
+  String? _message;
 
-  Future<void> _payNow() async {
-    setState(() => _loading = true);
+  String? get _uid => widget.artistId ?? FirebaseAuth.instance.currentUser?.uid;
+  ArtistDemoAccess get _access => widget.access ?? ArtistDemoAccess.instance();
 
-    final uid = FirebaseAuth.instance.currentUser!.uid;
-
-    await FirebaseFirestore.instance.collection('users').doc(uid).update({
-      "plan": "premium",
-      "isPaid": true,
-      "paidAt": FieldValue.serverTimestamp(),
-      "planDurationDays": 30,
+  Future<void> _demonstrate(String uid) async {
+    if (_busy || _uid != uid) return;
+    setState(() {
+      _busy = true;
+      _message = null;
     });
-
-    setState(() => _loading = false);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text("Payment successful. Plan activated")),
-    );
-
-    Navigator.pop(context);
+    try {
+      await _access.activate(uid);
+      if (!mounted || _uid != uid) return;
+      setState(() => _message = 'Demo access is active. Nothing was charged.');
+      widget.onActivated?.call();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _message = 'Could not unlock demo access. Try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final uid = _uid;
+    if (uid == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Demo access')),
+        body: const Center(child: Text('Sign in to use the artist demo.')),
+      );
+    }
+    final active = _access.isActive(uid);
+    final styles = Theme.of(context).textTheme;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text("Upgrade Plan"),
-        centerTitle: true,
-      ),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "Premium Plan",
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+      appBar: AppBar(title: const Text('Demo access')),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Icon(Icons.storefront_outlined, size: 44),
+          const SizedBox(height: 16),
+          Text('Artist tools demo', style: styles.headlineSmall),
+          const SizedBox(height: 8),
+          const Text(
+            'Try the payment button to unlock new listings and booking decisions on this device.',
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Demo only. No payment provider, payment details, or charge.',
+          ),
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            onPressed: active || _busy ? null : () => _demonstrate(uid),
+            icon: Icon(
+              active ? Icons.check_circle_outline : Icons.lock_open_outlined,
             ),
-
-            const SizedBox(height: 12),
-
-            const Text("• Add your shop"),
-            const Text("• Accept bookings"),
-            const Text("• Appear in tourist search"),
-            const Text("• 30 days validity"),
-
-            const SizedBox(height: 24),
-
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.blue.shade50,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Text(
-                "Price: ₹299 / 30 days\n(Demo payment – no real money)",
-                style: TextStyle(fontSize: 16),
-              ),
+            label: Text(
+              active
+                  ? 'Demo access active'
+                  : _busy
+                  ? 'Unlocking…'
+                  : 'Simulate payment',
             ),
-
-            const Spacer(),
-
-            _loading
-                ? const Center(child: CircularProgressIndicator())
-                : SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: _payNow,
-                style: ElevatedButton.styleFrom(
-                  padding: const EdgeInsets.all(14),
-                ),
-                child: const Text(
-                  "Pay Now",
-                  style: TextStyle(fontSize: 16),
-                ),
-              ),
+          ),
+          if (_message != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Semantics(liveRegion: true, child: Text(_message!)),
             ),
-          ],
-        ),
+        ],
       ),
     );
   }

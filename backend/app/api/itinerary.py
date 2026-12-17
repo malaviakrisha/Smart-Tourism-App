@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, StringConstraints
-from typing import Annotated, List
+from typing import Annotated, List, Literal
 import logging
 from app.core.security import get_current_user
 from app.agents.travel_graph import travel_agent_graph
@@ -12,7 +12,9 @@ class CheckpointQuery(BaseModel):
     destination: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     budget_tier: str = Field("budget", pattern="^(budget|moderate|luxury)$")
     duration_days: int = Field(..., ge=1, le=14)
-    interests: List[str] = Field(default_factory=list, description="User category preferences")
+    interests: List[Literal["adventure", "leisure", "nature", "spiritual"]] = Field(
+        default_factory=list, max_length=4, description="Prioritize these categories without excluding the rest"
+    )
 
 class CheckpointResponse(BaseModel):
     id: str
@@ -21,6 +23,8 @@ class CheckpointResponse(BaseModel):
     longitude: float
     cost: float
     recommended_hour: str
+    day_number: int
+    time_slot: str
 
 class ItineraryResponse(BaseModel):
     # Distinguish pre-fix samples labelled as the requested destination.
@@ -32,6 +36,8 @@ class ItineraryResponse(BaseModel):
     checkpoints: List[CheckpointResponse]
     is_valid: bool
     validation_errors: List[str]
+    availability_verified: bool = False
+    availability_note: str | None = None
 
 @router.post("/query", response_model=ItineraryResponse)
 async def generate_itinerary(
@@ -57,6 +63,7 @@ async def generate_itinerary(
             "raw_itinerary": [],
             "validation_errors": [],
             "is_valid": False,
+            "interests": query.interests,
             "iterations": 0
         }
         
@@ -79,7 +86,9 @@ async def generate_itinerary(
                     latitude=float(stop.get("lat", 0.0)),
                     longitude=float(stop.get("lon", 0.0)),
                     cost=cost_val,
-                    recommended_hour=stop.get("recommended_hour", stop.get("time_slot", "morning"))
+                    recommended_hour=stop["recommended_hour"],
+                    day_number=stop["day_number"],
+                    time_slot=stop["time_slot"],
                 )
             )
             
@@ -90,12 +99,14 @@ async def generate_itinerary(
             total_cost=total_cost,
             checkpoints=checkpoints_out,
             is_valid=result.get("is_valid", False),
-            validation_errors=result.get("validation_errors", [])
+            validation_errors=result.get("validation_errors", []),
+            availability_verified=result.get("availability_verified", False),
+            availability_note=result.get("availability_note"),
         )
         
-    except Exception as e:
-        logger.error(f"Error in itinerary generation: {e}")
+    except Exception:
+        logger.exception("Itinerary generation failed.")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to generate itinerary: {str(e)}"
+            detail="The planner could not complete this search."
         )

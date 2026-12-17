@@ -47,6 +47,7 @@ app.*.map.json
 # Backend Middleware
 backend/.env
 backend/.env.*
+!backend/.env.example
 backend/.venv/
 backend/venv/
 backend/env/

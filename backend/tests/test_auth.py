@@ -10,7 +10,7 @@ sys.path.append(parent_dir)
 
 import jwt
 from app.core.config import settings
-from app.core.security import verify_firebase_and_issue_cookie, invalidate_jwt_session
+from app.core.security import invalidate_jwt_session, revocation_key
 
 def test_jwt_encoding_decoding():
     """Tests if our backend-controlled JWT encoding and decoding works with standard configurations."""
@@ -39,5 +39,5 @@ async def test_session_invalidation():
     await invalidate_jwt_session(test_token, expiry)
     
     # Retrieve from client
-    blacklisted = await upstash_redis_client.get(f"blacklist:{test_token}")
+    blacklisted = await upstash_redis_client.get(revocation_key(test_token))
     assert blacklisted == "revoked"

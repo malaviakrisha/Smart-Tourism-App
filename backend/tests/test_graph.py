@@ -82,8 +82,11 @@ def test_validator_budget_exceeded():
     assert result["is_valid"] is False
     assert any("exceeds limit" in err for err in result["validation_errors"])
 
-def test_validator_overbooking_detection():
-    """Verifies that the Validator catches simulated Firestore overbooking loops."""
+def test_validator_overbooking_detection(monkeypatch):
+    """Verify a known closed slot with a synthetic response."""
+    monkeypatch.setattr(
+        "app.agents.travel_graph.check_vendor_slots", lambda slots: dict.fromkeys(slots, False)
+    )
     state: GraphState = {
         "user_id": "test_user_id",
         "destination": "Valley of Flowers",
@@ -95,7 +98,7 @@ def test_validator_overbooking_detection():
                 "lat": 30.7280,
                 "lon": 79.6053,
                 "cost": 500.0,
-                "time_slot": "09:00 - 11:00" # Triggers overbooking in mock firestore
+                "time_slot": "09:00 - 11:00"
             }
         ],
         "validation_errors": [],
@@ -123,7 +126,7 @@ def test_router_logic():
     }
     assert router_logic(state_valid) == "__end__"
     
-    # Scenario B: Invalid plan, iterations < 3 -> re-route to planner
+    # Scenario B: A rejected result returns to the caller without a retry
     state_invalid: GraphState = {
         "user_id": "test",
         "destination": "test",
@@ -134,7 +137,7 @@ def test_router_logic():
         "is_valid": False,
         "iterations": 1
     }
-    assert router_logic(state_invalid) == "planner"
+    assert router_logic(state_invalid) == "__end__"
     
     # Scenario C: Invalid plan, iterations >= 3 -> Force End
     state_max_loops: GraphState = {

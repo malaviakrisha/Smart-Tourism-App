@@ -8,31 +8,29 @@ import 'widget_tree.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
-  
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+
   // Initialize Hive offline storage
   await Hive.initFlutter();
-  await Hive.openBox('itineraries_cache');
-  
-  runApp(
-    const ProviderScope(
-      child: MyApp(),
-    ),
-  );
+  final cache = await Hive.openBox('itineraries_cache');
+  // Old versions persisted one backend token across unrelated users.
+  if (cache.containsKey('backend_jwt')) await cache.delete('backend_jwt');
+
+  runApp(const ProviderScope(child: MyApp()));
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, this.home});
+
+  final Widget? home;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Your App',
+      title: 'Smart Tourism',
       theme: AppTheme.lightTheme,
-      home: const WidgetTree(),
+      home: home ?? const WidgetTree(),
     );
   }
 }

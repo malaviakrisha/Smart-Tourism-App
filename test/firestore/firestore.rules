@@ -1,0 +1,131 @@
+rules_version = '2';
+// Proposed authorization policy for the local test emulator only. This file
+// is not wired into the existing app's deployment configuration.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function mine(uid) { return signedIn() && uid == request.auth.uid; }
+    function profile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function role(name) { return signedIn() && profile().role == name; }
+    function admin() { return role('admin'); }
+    function traveller() { return role('tourist'); }
+    function text(value, limit) {
+      return value is string && value.size() > 0 && value.size() <= limit;
+    }
+    function ownTrip(trip) {
+      return mine(get(/databases/$(database)/documents/itineraries/$(trip)).data.touristId);
+    }
+    function userFields(d) {
+      return text(d.name, 100) && d.phone is string && d.phone.size() <= 32;
+    }
+    match /users/{uid} {
+      allow get: if mine(uid) || admin();
+      allow list: if admin();
+      // Roles can only be assigned by a trusted operator outside this app.
+      // New accounts get one of the two public roles, never an entitlement.
+      allow create: if mine(uid) && request.resource.data.uid == uid
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role in ['tourist', 'artist']
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.plan == 'free' && request.resource.data.isPaid == false
+        && request.resource.data.paidAt == null && request.resource.data.planDurationDays == 30
+        && userFields(request.resource.data)
+        && request.resource.data.keys().hasOnly(['uid','name','phone','email','role','createdAt',
+                                                 'plan','isPaid','paidAt','planDurationDays']);
+      allow update: if mine(uid) && userFields(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','phone']);
+    }
+    match /itineraries/{id} {
+      allow get: if traveller() && !exists(/databases/$(database)/documents/itineraries/$(id));
+      allow read: if admin() || mine(resource.data.touristId);
+      allow create: if traveller() && mine(request.resource.data.touristId)
+        && text(request.resource.data.title, 120)
+        && request.resource.data.createdAt == request.time;
+      allow update: if traveller() && mine(resource.data.touristId)
+        && mine(request.resource.data.touristId)
+        && text(request.resource.data.title, 120);
+    }
+    match /itinerary_items/{id} {
+      allow get: if traveller() && !exists(/databases/$(database)/documents/itinerary_items/$(id));
+      // Parent check keeps legacy stops without their own touristId readable.
+      allow read: if signedIn() && ownTrip(resource.data.itineraryId);
+      function validStop(d) {
+        let parent = getAfter(/databases/$(database)/documents/itineraries/$(d.itineraryId)).data;
+        return traveller() && mine(parent.touristId) && mine(d.touristId)
+          && d.source in ['planner','manual'] && d.day is int && d.day >= 1
+          && d.day <= parent.get('durationDays', 14) && d.day <= 14
+          && d.price is number && d.price >= 0 && d.price <= 10000000;
+      }
+      allow create: if validStop(request.resource.data);
+      allow update: if ownTrip(resource.data.itineraryId)
+        && request.resource.data.itineraryId == resource.data.itineraryId
+        && validStop(request.resource.data);
+      allow delete: if traveller() && ownTrip(resource.data.itineraryId);
+    }
+    match /marketplace/{shop} {
+      allow read: if signedIn();
+      function validShop(d) {
+        return role('artist') && mine(d.ownerId) && d.createdAt == request.time
+          && text(d.name, 180) && text(d.category, 120)
+          && d.price is number && d.price >= 0 && d.price <= 10000000
+          && d.latitude is number && d.latitude >= -90 && d.latitude <= 90
+          && d.longitude is number && d.longitude >= -180 && d.longitude <= 180
+          && d.imageUrl == ''
+          && (!('imageThumbnail' in d) ||
+             (d.imageThumbnail is bytes && d.imageThumbnail.size() <= 196608))
+          && d.keys().hasOnly(['ownerId','name','category','description','location',
+            'latitude','longitude','imageUrl','imageThumbnail','price','createdAt']);
+      }
+      allow create: if validShop(request.resource.data);
+      allow delete: if admin() || (role('artist') && mine(resource.data.ownerId));
+    }
+    match /booking_requests/{id} {
+      allow get: if traveller() && !exists(/databases/$(database)/documents/booking_requests/$(id));
+      allow read: if admin() || mine(resource.data.touristId) || mine(resource.data.artistId);
+      function requestMatches(d) {
+        let shop = get(/databases/$(database)/documents/marketplace/$(d.shopId)).data;
+        return traveller() && mine(d.touristId) && d.touristName == profile().name
+          && d.artistId == shop.ownerId && d.shopName == shop.name
+          && d.createdAt == request.time && d.status == 'pending'
+          && d.keys().hasOnly(['shopId','shopName','touristId','touristName',
+                              'artistId','status','createdAt']);
+      }
+      function approvedContact(d) {
+        return !('artistContact' in d) ||
+          (d.status == 'accepted' && d.artistContact is map
+            && d.artistContact.keys().hasOnly(['name','email'])
+            && d.artistContact.name == profile().name && d.artistContact.email == profile().email);
+      }
+      allow create: if requestMatches(request.resource.data);
+      allow update: if role('artist') && mine(resource.data.artistId)
+        && resource.data.status == 'pending' && request.resource.data.status in ['accepted','rejected']
+        && request.resource.data.decidedAt == request.time
+        && approvedContact(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status','decidedAt','artistContact']);
+    }
+    match /feedback_questions/{id} {
+      allow read: if admin() || (signedIn() && resource.data.isActive == true);
+      allow create: if admin() && text(request.resource.data.question, 240)
+        && request.resource.data.isActive == true && request.resource.data.createdAt == request.time
+        && request.resource.data.keys().hasOnly(['question','isActive','createdAt']);
+      allow update: if admin() && request.resource.data.isActive is bool
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isActive']);
+    }
+    match /feedback_answers/{id} {
+      allow read: if admin();
+      function validAnswer(d) {
+        return mine(d.userId) && d.userRole in ['tourist','artist'] && role(d.userRole)
+          && d.userName == profile().name
+          && get(/databases/$(database)/documents/feedback_questions/$(d.questionId)).data.isActive
+          && d.rating is int && d.rating >= 1 && d.rating <= 5
+          && text(d.answer, 1000) && d.createdAt == request.time
+          && d.keys().hasOnly(['questionId','userId','userName','userRole',
+                               'answer','rating','createdAt']);
+      }
+      allow create: if validAnswer(request.resource.data);
+    }
+  }
+}

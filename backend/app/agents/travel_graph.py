@@ -1,10 +1,12 @@
+import asyncio
 import json
 import logging
-from typing import TypedDict, List, Dict, Any
+from typing import TypedDict, List, Dict, Any, NotRequired
 from langgraph.graph import StateGraph, END
 from app.services.catalogue import TOURISM_DATA
+from app.services.catalogue_search import match_destination
 from app.services.qdrant_service import fetch_spatial_matches
-from app.services.firestore_wrapper import check_vendor_availability
+from app.services.firestore_wrapper import check_vendor_slots
 from app.agents.llm_client import generate_text
 
 logger = logging.getLogger("app.agents.travel_graph")
@@ -19,17 +21,29 @@ class GraphState(TypedDict):
     is_valid: bool
     iterations: int
     selection_error: str
+    interests: NotRequired[list[str]]
+    availability_verified: NotRequired[bool]
+    availability_note: NotRequired[str | None]
 
 async def planner_node_fn(state: GraphState) -> dict:
     """Constrain both the optional AI and the local fallback to the requested place."""
-    matches = fetch_spatial_matches(state["destination"], limit=len(TOURISM_DATA))
-    candidates = [point.payload for point in matches]
+    destination = state["destination"]
+    try:
+        matches = await asyncio.wait_for(
+            asyncio.to_thread(fetch_spatial_matches, destination, limit=len(TOURISM_DATA)),
+            timeout=3.0,
+        )
+        candidates = [point.payload for point in matches]
+    except Exception:
+        logger.warning("Using local destination matches after a ranking failure.")
+        candidates = match_destination(destination)
     # A stable sort preserves any vector ranking for equally priced stops.
     candidates.sort(key=lambda item: item["price_estimate"])
     if len(candidates) > 1:
         prompt = json.dumps({
             "destination": state["destination"],
             "days": state["duration_days"],
+            "preferred_categories": state.get("interests", []),
             "budget_inr": state["budget_limit"],
             "feedback": state.get("validation_errors", []),
             "options": [
@@ -50,6 +64,11 @@ async def planner_node_fn(state: GraphState) -> dict:
         except (ValueError, TypeError, RecursionError):
             logger.warning("Invalid ranking; using local destination matches.")
 
+    # Interest preferences rank places. Never silently exclude all other
+    # eligible places or relax the selected budget/destination.
+    preferred = set(state.get("interests", []))
+    if preferred:
+        candidates.sort(key=lambda place: place["category"] not in preferred)
     days = state["duration_days"]
     remaining = state["budget_limit"]
     # Reserve enough for one place per day when the catalogue allows it.
@@ -96,53 +115,43 @@ async def planner_node_fn(state: GraphState) -> dict:
 
 
 def validator_node_fn(state: GraphState) -> dict:
-    """Verifies each itinerary checkpoint against live Firestore vendor configurations."""
-    errors = []
-    total_cost = 0.0
-    raw_itinerary = state["raw_itinerary"]
-    if state.get("selection_error"):
-        errors.append(state["selection_error"])
+    """Check the schedule without creating records or promising a reservation."""
+    stops = state["raw_itinerary"]
+    errors = [state["selection_error"]] if state.get("selection_error") else []
+    slots = [(stop["name"], stop.get("time_slot", "09:00 - 11:00")) for stop in stops]
+    availability = check_vendor_slots(slots)
+    has_unknown = any(availability.get(slot) is None for slot in slots)
+    has_closed = any(availability.get(slot) is False for slot in slots)
 
-    logger.info(f"Validator running on draft containing {len(raw_itinerary)} stops.")
-    
-    for idx, stop in enumerate(raw_itinerary):
-        name = stop.get("name")
-        time_slot = stop.get("time_slot", "09:00 - 11:00")
-        cost = float(stop.get("cost", 0.0))
-        
-        # Verify availability in Firestore
-        available = check_vendor_availability(name, time_slot)
-        if not available:
-            errors.append(f"Checkpoint '{name}' is overbooked or closed at {time_slot}.")
-            
-        total_cost += cost
-         
+    for name, time in slots:
+        if availability.get((name, time)) is False:
+            errors.append(f"Checkpoint '{name}' is overbooked or closed at {time}.")
+
+    total_cost = sum(float(stop.get("cost", 0.0)) for stop in stops)
     if total_cost > state["budget_limit"]:
         errors.append(f"Itinerary cost of ₹{total_cost} exceeds limit of ₹{state['budget_limit']}.")
-         
-    is_valid = len(errors) == 0
-    logger.info(f"Validation finished. Valid: {is_valid}. Errors logged: {len(errors)}")
-    
+
+    verified = bool(slots) and not has_unknown and not has_closed
+    if not slots:
+        note = None
+    elif has_closed:
+        note = "At least one suggested slot is listed as unavailable. Nothing is booked."
+    elif has_unknown:
+        note = "Opening times and availability were not confirmed. Nothing is booked."
+    else:
+        note = "Listed slots were checked. Nothing is booked."
     return {
-        "validation_errors": errors,  
-        "is_valid": is_valid
+        "validation_errors": errors,
+        "is_valid": not errors and bool(stops),
+        "availability_verified": verified,
+        "availability_note": note,
     }
 
-def router_logic(state: GraphState) -> str:
-    """Determines whether to emit the validated plan or route back to the planner."""
-    if state["is_valid"]:
-        logger.info("Plan is valid. Ending graph execution.")
-        return END
-        
-    if state.get("selection_error"):
-        return END
 
-    if state.get("iterations", 0) >= 3:
-        logger.warning("Maximum iterations exceeded in travel graph loop. Ending to avoid infinite loop.")
-        return END
-        
-    logger.info("Plan failed validation. Routing back to Planner node.")
-    return "planner"
+def router_logic(state: GraphState) -> str:
+    # Re-ranking the same places cannot repair an unknown or closed time slot.
+    # Return explicit partial/error states without repeating provider calls.
+    return END
 
 # Build the LangGraph State Machine
 builder = StateGraph(GraphState)

@@ -1,191 +1,276 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+
+import '../models/shop_model.dart';
+import '../services/db_service.dart';
+import '../widgets/shop_photo.dart';
 import 'artist/add_shop_page.dart';
 import 'artist/shop_details_page.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 
 class MarketplacePage extends StatefulWidget {
-  final String role; // "artist", "admin", "tourist"
-
-  const MarketplacePage({required this.role, Key? key}) : super(key: key);
+  const MarketplacePage({super.key, required this.role, this.watchListings});
+  final String role;
+  final Stream<List<Shop>> Function()? watchListings;
 
   @override
   State<MarketplacePage> createState() => _MarketplacePageState();
 }
 
 class _MarketplacePageState extends State<MarketplacePage> {
-  final String userId = FirebaseAuth.instance.currentUser!.uid;
+  final _search = TextEditingController();
+  String? _uid;
+  String? _category;
+  ShopSort _sort = ShopSort.newest;
+  Stream<List<Shop>>? _listings;
+  final Set<String> _deleting = {};
 
-  // tourist controls
-  String searchQuery = "";
-  String selectedCategory = "All";
-  String sortOption = "None";
+  bool get _artist => widget.role == 'artist';
+  bool get _admin => widget.role == 'admin';
 
-  Stream<QuerySnapshot> _getShopStream() {
-    if (widget.role == "artist") {
-      return FirebaseFirestore.instance
-          .collection("marketplace")
-          .where("ownerId", isEqualTo: userId)
-          .snapshots();
-    } else {
-      return FirebaseFirestore.instance.collection("marketplace").snapshots();
+  @override
+  void initState() {
+    super.initState();
+    if (widget.watchListings == null) {
+      _uid = FirebaseAuth.instance.currentUser?.uid;
     }
+    _listings = _watch();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text("Marketplace")),
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
-      floatingActionButton: widget.role == "artist"
-          ? FloatingActionButton(
-        onPressed: () {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const AddShopPage()),
-          );
-        },
-        child: const Icon(Icons.add),
-      )
-          : null,
+  Stream<List<Shop>>? _watch() {
+    if (widget.watchListings case final watch?) return watch();
+    final uid = _uid;
+    if (uid == null) return null;
+    final store = DBService();
+    return _artist ? store.getShopsByOwner(uid) : store.getAllShops();
+  }
 
-      body: Column(
-        children: [
-          if (widget.role == "tourist") ...[
-            // SEARCH BAR
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: TextField(
-                decoration: const InputDecoration(
-                  hintText: "Search shops...",
-                  border: OutlineInputBorder(),
-                ),
-                onChanged: (val) {
-                  setState(() => searchQuery = val.trim().toLowerCase());
-                },
-              ),
-            ),
-
-            // CATEGORY FILTER
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: DropdownButtonFormField<String>(
-                value: selectedCategory,
-                items: const [
-                  DropdownMenuItem(value: "All", child: Text("All Categories")),
-                  DropdownMenuItem(value: "Park", child: Text("Park")),
-                  DropdownMenuItem(value: "Craft", child: Text("Craft")),
-                  DropdownMenuItem(value: "Painting", child: Text("Painting")),
-                  DropdownMenuItem(value: "Handmade", child: Text("Handmade")),
-                ],
-                onChanged: (val) => setState(() => selectedCategory = val!),
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-              ),
-            ),
-
-            const SizedBox(height: 8),
-
-            // SORT DROPDOWN
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: DropdownButtonFormField<String>(
-                value: sortOption,
-                items: const [
-                  DropdownMenuItem(value: "None", child: Text("Sort: None")),
-                  DropdownMenuItem(
-                      value: "LowToHigh", child: Text("Price: Low → High")),
-                  DropdownMenuItem(
-                      value: "HighToLow", child: Text("Price: High → Low")),
-                ],
-                onChanged: (val) => setState(() => sortOption = val!),
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-              ),
-            ),
-          ],
-
-          Expanded(
-            child: StreamBuilder(
-              stream: _getShopStream(),
-              builder: (context, snap) {
-                if (!snap.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-
-                List docs = snap.data!.docs;
-
-                // FILTER: SEARCH
-                if (searchQuery.isNotEmpty) {
-                  docs = docs.where((doc) {
-                    final name = doc['name'].toString().toLowerCase();
-                    return name.contains(searchQuery);
-                  }).toList();
-                }
-
-                // FILTER: CATEGORY
-                if (selectedCategory != "All") {
-                  docs = docs.where((doc) {
-                    return doc['category'] == selectedCategory;
-                  }).toList();
-                }
-
-                // SORT: PRICE
-                if (sortOption == "LowToHigh") {
-                  docs.sort((a, b) => a['price'].compareTo(b['price']));
-                } else if (sortOption == "HighToLow") {
-                  docs.sort((a, b) => b['price'].compareTo(a['price']));
-                }
-
-                if (docs.isEmpty) {
-                  return const Center(child: Text("No shops found"));
-                }
-
-                return ListView.builder(
-                  itemCount: docs.length,
-                  itemBuilder: (context, index) {
-                    final shop = docs[index];
-
-                    return ListTile(
-                      leading: Image.network(
-                        shop['imageUrl'],
-                        width: 60,
-                        height: 60,
-                        fit: BoxFit.cover,
-                      ),
-                      title: Text(shop['name']),
-                      subtitle: Text(
-                        "${shop['category']} • ₹${shop['price']}",
-                      ),
-
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => ShopDetailsPage(shopId: shop.id),
-                          ),
-                        );
-                      },
-
-                      trailing: (widget.role == "artist" ||
-                          widget.role == "admin")
-                          ? IconButton(
-                        icon:
-                        const Icon(Icons.delete, color: Colors.red),
-                        onPressed: () async {
-                          await FirebaseFirestore.instance
-                              .collection("marketplace")
-                              .doc(shop.id)
-                              .delete();
-                        },
-                      )
-                          : null,
-                    );
-                  },
-                );
-              },
-            ),
+  Future<void> _delete(Shop shop) async {
+    final uid = _uid;
+    if (uid == null ||
+        _deleting.contains(shop.id) ||
+        (!_admin && !(_artist && shop.ownerId == uid))) {
+      return;
+    }
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Remove listing?'),
+        content: Text('“${shop.name}” will be removed from the marketplace.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep listing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Remove'),
           ),
         ],
       ),
     );
+    if (!mounted ||
+        approved != true ||
+        FirebaseAuth.instance.currentUser?.uid != uid) {
+      return;
+    }
+    setState(() => _deleting.add(shop.id));
+    try {
+      await DBService().deleteShop(shop.id, actorId: uid, isAdmin: _admin);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not remove the listing. Try again.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _deleting.remove(shop.id));
+    }
   }
+
+  void _clear() => setState(() {
+    _search.clear();
+    _category = null;
+    _sort = ShopSort.newest;
+  });
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(_artist ? 'My shops' : 'Marketplace')),
+    floatingActionButton: _artist && _uid != null
+        ? FloatingActionButton.extended(
+            onPressed: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const AddShopPage())),
+            icon: const Icon(Icons.add),
+            label: const Text('Add a shop'),
+          )
+        : null,
+    body: _listings == null
+        ? const Center(child: Text('Sign in to browse shops.'))
+        : StreamBuilder<List<Shop>>(
+            stream: _listings,
+            builder: (context, snap) {
+              if (snap.hasError) {
+                return Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('Could not load the marketplace.'),
+                      TextButton(
+                        onPressed: () => setState(() => _listings = _watch()),
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              final shops = snap.data;
+              if (shops == null) {
+                return const Center(
+                  child: CircularProgressIndicator(
+                    semanticsLabel: 'Loading shops',
+                  ),
+                );
+              }
+              final categories = shopCategories(shops);
+              final activeCategory = categories.contains(_category)
+                  ? _category
+                  : null;
+              final filtered = searchShops(
+                shops,
+                search: _search.text,
+                category: activeCategory,
+                sort: _sort,
+              );
+              return ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 95),
+                itemCount: filtered.length + 1,
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TextField(
+                          controller: _search,
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Search shop names',
+                            prefixIcon: Icon(Icons.search),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        DropdownButtonFormField<String>(
+                          key: ValueKey(('category', activeCategory)),
+                          initialValue: activeCategory ?? '',
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Category',
+                          ),
+                          items: [
+                            const DropdownMenuItem(
+                              value: '',
+                              child: Text('All categories'),
+                            ),
+                            for (final cat in categories)
+                              DropdownMenuItem(
+                                value: cat,
+                                child: Text(
+                                  cat,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: (value) => setState(
+                            () => _category = value == '' ? null : value,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        DropdownButtonFormField<ShopSort>(
+                          key: ValueKey(_sort),
+                          initialValue: _sort,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Sort by',
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: ShopSort.newest,
+                              child: Text('Newest first'),
+                            ),
+                            DropdownMenuItem(
+                              value: ShopSort.lowPrice,
+                              child: Text('Lowest price'),
+                            ),
+                            DropdownMenuItem(
+                              value: ShopSort.highPrice,
+                              child: Text('Highest price'),
+                            ),
+                          ],
+                          onChanged: (value) =>
+                              setState(() => _sort = value ?? ShopSort.newest),
+                        ),
+                        if (_search.text.isNotEmpty ||
+                            activeCategory != null ||
+                            _sort != ShopSort.newest)
+                          TextButton(
+                            onPressed: _clear,
+                            child: const Text('Clear filters'),
+                          ),
+                        if (filtered.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 24),
+                            child: Text(
+                              shops.isEmpty
+                                  ? 'No shops listed yet.'
+                                  : 'No shops match those filters.',
+                            ),
+                          ),
+                        const SizedBox(height: 12),
+                      ],
+                    );
+                  }
+                  final shop = filtered[index - 1];
+                  final removable =
+                      _uid != null &&
+                      (_admin || (_artist && shop.ownerId == _uid));
+                  return Card(
+                    child: ListTile(
+                      leading: ShopPhoto(shop: shop, height: 50, width: 50),
+                      title: Text(
+                        shop.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${shop.category} · ${shopPriceLabel(shop.price)}',
+                      ),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => ShopDetailsPage(shopId: shop.id),
+                        ),
+                      ),
+                      trailing: removable
+                          ? IconButton(
+                              tooltip: 'Remove listing',
+                              onPressed: _deleting.contains(shop.id)
+                                  ? null
+                                  : () => _delete(shop),
+                              icon: const Icon(Icons.delete_outline),
+                            )
+                          : null,
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+  );
 }

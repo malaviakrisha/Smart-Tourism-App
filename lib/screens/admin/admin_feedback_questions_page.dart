@@ -1,170 +1,198 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import '../admin/admin_feedback_answers_page.dart';
 
-class AdminFeedbackQuestionsPage extends StatelessWidget {
-  const AdminFeedbackQuestionsPage({super.key});
+import '../../services/feedback_store.dart';
+import '../../widgets/feedback_form.dart';
+import 'admin_feedback_answers_page.dart';
 
-  // 🔹 Dialog to add new feedback question
-  void _showAddQuestionDialog(BuildContext context) {
-    final TextEditingController controller = TextEditingController();
+class AdminFeedbackQuestionsPage extends StatefulWidget {
+  const AdminFeedbackQuestionsPage({
+    super.key,
+    this.store = const FirebaseFeedbackStore(),
+  });
+  final FeedbackStore store;
 
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text("Add Feedback Question"),
-        content: TextField(
-          controller: controller,
-          maxLines: 3,
-          decoration: const InputDecoration(
-            hintText: "Enter feedback question",
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text("Cancel"),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              if (controller.text.trim().isEmpty) return;
+  @override
+  State<AdminFeedbackQuestionsPage> createState() =>
+      _AdminFeedbackQuestionsPageState();
+}
 
-              await FirebaseFirestore.instance
-                  .collection('feedback_questions')
-                  .add({
-                'question': controller.text.trim(),
-                'isActive': true,
-                'createdAt': FieldValue.serverTimestamp(),
-              });
+class _AdminFeedbackQuestionsPageState
+    extends State<AdminFeedbackQuestionsPage> {
+  final _updating = <String>{};
+  final _errors = <String>{};
 
-              Navigator.pop(context);
-
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text("Feedback question added")),
-              );
-            },
-            child: const Text("Add"),
-          ),
-        ],
-      ),
-    );
+  Future<void> _change(SurveyQuestion question, bool active) async {
+    if (_updating.contains(question.id)) return;
+    setState(() {
+      _updating.add(question.id);
+      _errors.remove(question.id);
+    });
+    try {
+      await widget.store.setActive(question.id, active);
+    } catch (_) {
+      if (mounted) setState(() => _errors.add(question.id));
+    } finally {
+      if (mounted) setState(() => _updating.remove(question.id));
+    }
   }
 
-  // 🔹 Toggle active / inactive
-  Future<void> _toggleStatus(String docId, bool current) async {
-    await FirebaseFirestore.instance
-        .collection('feedback_questions')
-        .doc(docId)
-        .update({'isActive': !current});
+  Future<void> _add() async {
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (_) => _AddQuestion(store: widget.store),
+    );
+    if (mounted && created == true) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Question added.')));
+    }
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text("Feedback Management"),
-        centerTitle: true,
-      ),
-
-      // 🔹 ADD QUESTION BUTTON
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _showAddQuestionDialog(context),
-        child: const Icon(Icons.add),
-      ),
-
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('feedback_questions')
-            .orderBy('createdAt', descending: true)
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final docs = snapshot.data!.docs;
-
-          if (docs.isEmpty) {
-            return const Center(
-              child: Text(
-                "No feedback questions added yet",
-                style: TextStyle(fontSize: 16),
-              ),
-            );
-          }
-
-          return ListView.builder(
-            padding: const EdgeInsets.all(12),
-            itemCount: docs.length,
-            itemBuilder: (context, index) {
-              final doc = docs[index];
-              final isActive = doc['isActive'] as bool;
-
-              return Card(
-                elevation: 3,
-                margin: const EdgeInsets.only(bottom: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('Questions', overflow: TextOverflow.ellipsis),
+      actions: [
+        IconButton(
+          tooltip: 'Add question',
+          icon: const Icon(Icons.add),
+          onPressed: _add,
+        ),
+      ],
+    ),
+    body: SurveyList<SurveyQuestion>(
+      open: () => widget.store.questions(activeOnly: false),
+      empty: 'No questions yet. Tap + to add one.',
+      item: (question) {
+        final title = question.text.isEmpty
+            ? 'Question unavailable'
+            : question.text;
+        return Card(
+          margin: const EdgeInsets.only(bottom: 14),
+          key: ValueKey(question.id),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.titleMedium),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: question.active,
+                  onChanged:
+                      _updating.contains(question.id) ||
+                          (question.text.isEmpty && !question.active)
+                      ? null
+                      : (active) => _change(question, active),
+                  title: Text(question.active ? 'Accepting answers' : 'Paused'),
                 ),
-                child: ListTile(
-                  contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-
-                  title: Text(
-                    doc['question'],
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Row(
-                      children: [
-                        Icon(
-                          isActive ? Icons.check_circle : Icons.cancel,
-                          size: 16,
-                          color: isActive ? Colors.green : Colors.red,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          isActive ? "Active" : "Inactive",
-                          style: TextStyle(
-                            color: isActive ? Colors.green : Colors.red,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  // 🔹 ACTIONS
-                  trailing: IconButton(
-                    icon: Icon(
-                      isActive ? Icons.visibility_off : Icons.visibility,
-                    ),
-                    onPressed: () => _toggleStatus(doc.id, isActive),
-                  ),
-
-                  // 🔹 Navigate to answers page later
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => AdminFeedbackAnswersPage(
-                          questionId: doc.id,
-                          questionText: doc['question'],
-                        ),
+                if (_errors.contains(question.id))
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      'Status didn’t change. Try again.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
                       ),
-                    );
-                  },
+                    ),
+                  ),
+                OutlinedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AdminFeedbackAnswersPage(
+                        questionId: question.id,
+                        questionText: title,
+                        store: widget.store,
+                      ),
+                    ),
+                  ),
+                  child: const Text('View responses'),
                 ),
-              );
-            },
-          );
-        },
-      ),
-    );
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _AddQuestion extends StatefulWidget {
+  const _AddQuestion({required this.store});
+  final FeedbackStore store;
+  @override
+  State<_AddQuestion> createState() => _AddQuestionState();
+}
+
+class _AddQuestionState extends State<_AddQuestion> {
+  final _form = GlobalKey<FormState>();
+  String _draft = '';
+  bool _busy = false;
+  bool _failed = false;
+
+  Future<void> _save() async {
+    if (_busy || _form.currentState?.validate() != true) return;
+    setState(() {
+      _busy = true;
+      _failed = false;
+    });
+    try {
+      await widget.store.addQuestion(_draft.trim());
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context, true);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _failed = true;
+        });
+      }
+    }
   }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: const Text('New question'),
+    content: Form(
+      key: _form,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextFormField(
+            autofocus: true,
+            enabled: !_busy,
+            maxLength: 240,
+            maxLines: 4,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              labelText: 'Question',
+              errorMaxLines: 3,
+            ),
+            validator: SurveyQuestion.validate,
+            onChanged: (value) => _draft = value,
+          ),
+          if (_failed)
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                'Couldn’t add the question. Try again.',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _busy ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _busy ? null : _save,
+        child: Text(_busy ? 'Adding…' : 'Add'),
+      ),
+    ],
+  );
 }

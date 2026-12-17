@@ -182,6 +182,22 @@ void main() {
   );
 
   final button = find.text('Generate Route Itinerary');
+  Future<void> generate(WidgetTester tester) async {
+    await tester.pump();
+    await tester.ensureVisible(button);
+    await tester.pump();
+    await tester.tap(button);
+  }
+
+  Future<void> edit(WidgetTester tester, String value) async {
+    final field = find.byType(TextField);
+    await tester.pump();
+    await tester.ensureVisible(field);
+    await tester.pump();
+    await tester.enterText(field, value);
+    await tester.pump();
+  }
+
   Future<void> show(WidgetTester tester, TripLookup lookup) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -198,11 +214,11 @@ void main() {
       calls++;
       return result(q.destination);
     });
-    await tester.tap(button);
+    await generate(tester);
     await tester.pumpAndSettle();
     expect(find.text('Enter a destination.'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), '  ');
-    await tester.tap(button);
+    await edit(tester, '  ');
+    await generate(tester);
     await tester.pumpAndSettle();
     expect(calls, 0);
     expect(find.textContaining('Uttarakhand'), findsNothing);
@@ -211,12 +227,12 @@ void main() {
     tester,
   ) async {
     await show(tester, (q, _) async => result(q.destination, cached: true));
-    await tester.enterText(find.byType(TextField), '  Kerala ');
-    await tester.tap(button);
+    await edit(tester, '  Kerala ');
+    await generate(tester);
     await tester.pumpAndSettle();
     expect(find.text('Trip to Kerala'), findsOneWidget);
     expect(find.textContaining('Saved copy'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), '');
+    await edit(tester, '');
     await tester.pumpAndSettle();
     expect(find.text('Trip to Kerala'), findsNothing);
     await tester.pumpWidget(const SizedBox());
@@ -233,12 +249,12 @@ void main() {
       (q, _) async =>
           q.destination == 'Uttarakhand' ? old.future : result(q.destination),
     );
-    await tester.enterText(find.byType(TextField), 'Uttarakhand');
-    await tester.tap(button);
+    await edit(tester, 'Uttarakhand');
+    await generate(tester);
     await tester.pump();
-    await tester.enterText(find.byType(TextField), 'Kerala');
+    await edit(tester, 'Kerala');
     await tester.pump();
-    await tester.tap(button);
+    await generate(tester);
     await tester.pumpAndSettle();
     old.complete(result('Uttarakhand'));
     await tester.pumpAndSettle();
@@ -250,8 +266,8 @@ void main() {
       tester,
       (q, _) async => throw const TripFailure('No saved trip.'),
     );
-    await tester.enterText(find.byType(TextField), 'Kerala');
-    await tester.tap(button);
+    await edit(tester, 'Kerala');
+    await generate(tester);
     await tester.pumpAndSettle();
     expect(find.text('No saved trip.'), findsOneWidget);
     expect(find.textContaining('Saved copy'), findsNothing);
@@ -267,12 +283,12 @@ void main() {
       tester,
       (q, _) => q.destination == 'Goa' ? first.future : second.future,
     );
-    await tester.enterText(find.byType(TextField), 'Goa');
-    await tester.tap(button);
+    await edit(tester, 'Goa');
+    await generate(tester);
     await tester.pump();
-    await tester.enterText(find.byType(TextField), 'Kerala');
+    await edit(tester, 'Kerala');
     await tester.pump();
-    await tester.tap(button);
+    await generate(tester);
     await tester.pump();
     first.completeError(const TripFailure('Old lookup failed'));
     await tester.pump();
@@ -286,15 +302,20 @@ void main() {
     tester,
   ) async {
     await show(tester, (q, _) async => result(q.destination));
-    await tester.enterText(find.byType(TextField), 'Kerala');
+    await edit(tester, 'Kerala');
     for (final (old, change) in [
       ('Budget', 'Moderate'),
       ('3 Days', '4 Days'),
     ]) {
-      await tester.tap(button);
+      await generate(tester);
       await tester.pumpAndSettle();
       expect(find.text('Trip to Kerala'), findsOneWidget);
-      await tester.tap(find.text(old).first);
+      final tierOrDays = old == 'Budget'
+          ? find.byType(DropdownButtonFormField<String>)
+          : find.byType(DropdownButtonFormField<int>);
+      await tester.ensureVisible(tierOrDays);
+      await tester.pump();
+      await tester.tap(tierOrDays);
       await tester.pumpAndSettle();
       await tester.tap(find.text(change).last);
       await tester.pumpAndSettle();
@@ -308,15 +329,15 @@ void main() {
     tester.view.viewInsets = const FakeViewPadding(bottom: 335);
     addTearDown(tester.view.resetViewInsets);
     final text = 'a' * 100;
-    await tester.enterText(find.byType(TextField), text);
+    await edit(tester, text);
     await tester.pumpAndSettle();
     await tester.ensureVisible(button);
-    await tester.tap(button);
+    await generate(tester);
     await tester.pumpAndSettle();
     expect(find.text('Trip to $text'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), '${text}a');
+    await edit(tester, '${text}a');
     await tester.ensureVisible(button);
-    await tester.tap(button);
+    await generate(tester);
     await tester.pumpAndSettle();
     expect(find.text('Use 100 characters or fewer.'), findsOneWidget);
     expect(find.textContaining('Trip to '), findsNothing);

@@ -1,94 +1,84 @@
-import os
+"""Preview the optional index by default. The app never calls this setup job."""
+import argparse
 import sys
 import uuid
-from dotenv import load_dotenv
-
-# Ensure the parent directory is in sys.path so we can import app modules
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
-sys.path.append(parent_dir)
-
-# Load environment variables
-load_dotenv(os.path.join(parent_dir, ".env"))
+from pathlib import Path
 
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
+
+# Support python scripts/seed_qdrant.py from backend/ as well as module imports.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from app.core.config import settings
-from app.services.embeddings import get_document_embedding
-
 from app.services.catalogue import TOURISM_DATA
+from app.services.embeddings import (
+    EMBEDDING_DIMENSIONS,
+    EMBEDDING_MODEL,
+    QDRANT_COLLECTION,
+    get_document_embedding,
+    validate_vector,
+)
 
-def seed_qdrant():
-    print("Initializing Qdrant client...")
-    if not settings.QDRANT_HOST or not settings.QDRANT_API_KEY:
-        print("ERROR: QDRANT_HOST or QDRANT_API_KEY environment variables are missing.")
-        sys.exit(1)
-    if not settings.GEMINI_API_KEY:
-        print("ERROR: GEMINI_API_KEY environment variable is missing.")
-        sys.exit(1)
 
-    client = QdrantClient(
-        url=settings.QDRANT_HOST,
-        api_key=settings.QDRANT_API_KEY,
-    )
-    
-    collection_name = "india_tourism"
-    
-    # Check collections
-    collections = client.get_collections().collections
-    exists = any(c.name == collection_name for c in collections)
-    
-    if exists:
-        print(f"Collection '{collection_name}' already exists. Re-creating...")
-        client.delete_collection(collection_name=collection_name)
-        
-    print(f"Creating collection '{collection_name}' with 768 dimensions and BQ enabled...")
-    client.create_collection(
-        collection_name=collection_name,
-        vectors_config=models.VectorParams(
-            size=768, # Gemini embedding size
-            distance=models.Distance.COSINE
-        ),
-        quantization_config=models.BinaryQuantization(
-            binary=models.BinaryQuantizationConfig(
-                always_ram=True
-            )
-        )
-    )
+def describe_plan():
+    print(f"Target: a new {QDRANT_COLLECTION} collection, if absent.")
+    print(f"Model: {EMBEDDING_MODEL}, {EMBEDDING_DIMENSIONS} dimensions, cosine.")
+    print(f"Would embed and index {len(TOURISM_DATA)} existing catalogue entries.")
+    print("Existing collections would not be modified or deleted.")
+    print("Dry run cannot check whether the remote target already exists.")
 
-    print("Generating embeddings and upserting points...")
+
+def seed_new_collection():
+    if not (settings.QDRANT_HOST and settings.QDRANT_API_KEY and settings.GEMINI_API_KEY):
+        raise SystemExit("An explicit setup requires configured Qdrant and Gemini credentials.")
+    client = QdrantClient(url=settings.QDRANT_HOST, api_key=settings.QDRANT_API_KEY, timeout=3)
+    if any(c.name == QDRANT_COLLECTION for c in client.get_collections().collections):
+        raise SystemExit("Target already exists. Nothing changed.")
+
+    # Prepare every vector before the first write, so errors or exhausted
+    # free quota on embeddings cannot leave behind a partially populated index.
     points = []
-    for idx, item in enumerate(TOURISM_DATA):
-        print(f"[{idx+1}/{len(TOURISM_DATA)}] Embedding: {item['name']}...")
-        
-        # We concatenate name and description for rich semantic indexing
-        text_chunk = f"Destination: {item['name']}. Description: {item['description']} Category: {item['category']}."
-        
-        vector = get_document_embedding(text_chunk)
-        
-        payload = {
-            "name": item["name"],
-            "description": item["description"],
-            "lat": item["lat"],
-            "lon": item["lon"],
-            "price_estimate": item["price_estimate"],
-            "category": item["category"]
-        }
-        
-        points.append(
-            models.PointStruct(
-                id=str(uuid.uuid4()),
-                vector=vector,
-                payload=payload
-            )
-        )
-        
-    client.upsert(
-        collection_name=collection_name,
-        points=points
+    for item in TOURISM_DATA:
+        text = f"{item['name']}, {item['region']}. {item['description']} Category: {item['category']}."
+        points.append(models.PointStruct(
+            id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{QDRANT_COLLECTION}/{item['name']}")),
+            vector=validate_vector(get_document_embedding(text)),
+            payload=item,
+        ))
+
+    # Use create (never recreate). Collection creation is the last conflict
+    # check if the target appeared during embeddings; refuse on any conflict.
+    created = client.create_collection(
+        collection_name=QDRANT_COLLECTION,
+        vectors_config=models.VectorParams(size=EMBEDDING_DIMENSIONS, distance=models.Distance.COSINE),
     )
-    
-    print("SUCCESS: Successfully seeded Qdrant Vector DB with real Uttarakhand tourism checkpoints!")
+    if created is not True:
+        raise SystemExit("Could not create a new collection. No points written.")
+    client.upsert(collection_name=QDRANT_COLLECTION, points=points, wait=True)
+    print(f"Indexed {len(points)} catalogue entries in {QDRANT_COLLECTION}.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dry-run", action="store_true", help="Show the plan offline (default).")
+    modes.add_argument("--apply", action="store_true", help="Run setup against an approved free-tier project.")
+    args = parser.parse_args(argv)
+    if args.apply:
+        try:
+            seed_new_collection()
+        except SystemExit:
+            raise
+        except Exception:
+            raise SystemExit(
+                "Setup did not finish. No existing data was replaced. Before retrying, "
+                "check whether an empty collection was created."
+            ) from None
+    else:
+        describe_plan()
+
 
 if __name__ == "__main__":
-    seed_qdrant()
+    main()

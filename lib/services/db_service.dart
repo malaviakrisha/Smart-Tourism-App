@@ -1,45 +1,45 @@
-// lib/services/db_service.dart
-
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:smart_tourism/models/shop_model.dart'; // <-- UPDATE THIS PATH TO MATCH YOUR PROJECT
+import 'package:smart_tourism/models/shop_model.dart';
 
 class DBService {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  static const marketplace = 'marketplace';
 
-  // --------- CREATE SHOP ----------
-  Future<String> createShop(Shop shop) async {
-    final docRef = await _db.collection('shops').add(shop.toMap());
-    return docRef.id; // returns the auto document ID
-  }
+  DBService({FirebaseFirestore? firestore})
+    : _db = firestore ?? FirebaseFirestore.instance;
 
-  // --------- READ: All shops (for Tourist + Admin) ---------
-  Stream<List<Shop>> getAllShops() {
-    return _db
-        .collection('shops')
-        .orderBy('createdAt', descending: true)
-        .snapshots()
-        .map((snapshot) =>
-        snapshot.docs.map((doc) => Shop.fromDocument(doc)).toList());
-  }
+  final FirebaseFirestore _db;
 
-  // --------- READ: Shops by Artist ---------
-  Stream<List<Shop>> getShopsByOwner(String ownerId) {
-    return _db
-        .collection('shops')
-        .where('ownerId', isEqualTo: ownerId)
-        .orderBy('createdAt', descending: true)
-        .snapshots()
-        .map((snapshot) =>
-        snapshot.docs.map((doc) => Shop.fromDocument(doc)).toList());
-  }
+  CollectionReference<Map<String, dynamic>> get _shops =>
+      _db.collection(marketplace);
 
-  // --------- DELETE SHOP (Admin OR Artist owner) ---------
-  Future<void> deleteShop(String shopId) async {
-    await _db.collection('shops').doc(shopId).delete();
-  }
+  Future<String> createShop(Shop shop) async =>
+      (await _shops.add(shop.toMap())).id;
 
-  // --------- UPDATE SHOP ----------
-  Future<void> updateShop(String shopId, Map<String, dynamic> data) async {
-    await _db.collection('shops').doc(shopId).update(data);
-  }
+  Stream<List<Shop>> getAllShops() => _shops.snapshots().map(
+    (snap) => snap.docs.map(Shop.fromDocument).toList(),
+  );
+
+  Stream<List<Shop>> getShopsByOwner(String ownerId) => _shops
+      .where('ownerId', isEqualTo: ownerId)
+      .snapshots()
+      .map((snap) => snap.docs.map(Shop.fromDocument).toList());
+
+  Stream<Shop?> watchShop(String id) => _shops
+      .doc(id)
+      .snapshots()
+      .map((doc) => doc.exists ? Shop.fromDocument(doc) : null);
+
+  Future<void> deleteShop(
+    String shopId, {
+    required String actorId,
+    required bool isAdmin,
+  }) => _db.runTransaction((tx) async {
+    final ref = _shops.doc(shopId);
+    final current = await tx.get(ref);
+    if (!current.exists) return;
+    if (!isAdmin && current.data()?['ownerId'] != actorId) {
+      throw StateError('This listing does not belong to you.');
+    }
+    tx.delete(ref);
+  });
 }

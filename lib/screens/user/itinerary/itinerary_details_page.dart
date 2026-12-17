@@ -1,171 +1,140 @@
-import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:smart_tourism/models/trip_stop.dart';
 import 'package:smart_tourism/screens/maps/itinerary_map_page.dart';
 
 class ItineraryDetailsPage extends StatelessWidget {
-  final String itineraryId;
-  final String itineraryTitle;
-
   const ItineraryDetailsPage({
     super.key,
     required this.itineraryId,
     required this.itineraryTitle,
   });
+  final String itineraryId;
+  final String itineraryTitle;
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(itineraryTitle),
+  Future<void> _remove(
+    BuildContext context,
+    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+    String name,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Remove this stop?'),
+        content: Text('“$name” will be removed from this trip.'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.map),
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => ItineraryMapPage(
-                    itineraryId: itineraryId,
-                  ),
-                ),
-              );
-            },
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Keep stop'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Remove'),
           ),
         ],
       ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('itinerary_items')
-            .where('itineraryId', isEqualTo: itineraryId)
-            .snapshots(),
-        builder: (context, snap) {
-          if (!snap.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await doc.reference.delete();
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Stop removed.')));
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not remove this stop. Try again.'),
+          ),
+        );
+      }
+    }
+  }
 
-          final docs = snap.data!.docs;
-
-          if (docs.isEmpty) {
-            return const Center(child: Text("No shops added yet"));
-          }
-
-          /// 🔹 TOTAL COST
-          int totalCost = 0;
-          for (var item in docs) {
-            totalCost += (item['price'] as int);
-          }
-
-          /// 🔹 GROUP BY DAY → SLOT
-          final Map<int, Map<String, List<QueryDocumentSnapshot>>> grouped = {};
-
-          for (var doc in docs) {
-            final int day = doc['day'];
-            final String slot = doc['timeSlot'];
-
-            grouped.putIfAbsent(day, () => {});
-            grouped[day]!.putIfAbsent(slot, () => []);
-            grouped[day]![slot]!.add(doc);
-          }
-
-          /// 🔹 SORT DAYS (IMPORTANT)
-          final sortedDays = grouped.keys.toList()..sort();
-
-          return ListView(
-            padding: const EdgeInsets.all(12),
-            children: [
-              /// 🔹 TOTAL COST CARD (ONLY ONCE)
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                margin: const EdgeInsets.only(bottom: 16),
-                decoration: BoxDecoration(
-                  color: Colors.blue.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                ),
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(itineraryTitle),
+      actions: [
+        IconButton(
+          tooltip: 'View trip map',
+          icon: const Icon(Icons.map_outlined),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => ItineraryMapPage(itineraryId: itineraryId),
+            ),
+          ),
+        ),
+      ],
+    ),
+    body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('itinerary_items')
+          .where('itineraryId', isEqualTo: itineraryId)
+          .snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return const Center(child: Text('Could not load the saved stops.'));
+        }
+        final data = snapshot.data;
+        if (data == null) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (data.docs.isEmpty) {
+          return const Center(
+            child: Text('There are no stops on this trip yet.'),
+          );
+        }
+        final docs = {for (final doc in data.docs) doc.id: doc};
+        final stops = TripStop.inOrder([
+          for (final doc in data.docs) TripStop.saved(doc.id, doc.data()),
+        ]);
+        final groups = <int?, List<TripStop>>{};
+        for (final stop in stops) {
+          (groups[stop.day] ??= []).add(stop);
+        }
+        return ListView(
+          padding: const EdgeInsets.all(14),
+          children: [
+            Card(
+              color: Theme.of(context).colorScheme.primaryContainer,
+              child: Padding(
+                padding: const EdgeInsets.all(15),
                 child: Text(
-                  "Total Estimated Cost: ₹$totalCost",
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  'Estimated stops total: ${formatTripPrice(TripStop.total(stops))}',
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
-
-              /// 🔹 DAYS
-              ...sortedDays.map((day) {
-                final daySlots = grouped[day]!;
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      "Day $day",
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
+            ),
+            for (final group in groups.entries) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 14, 8, 6),
+                child: Text(
+                  group.key == null ? 'Day not set' : 'Day ${group.key}',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              for (final stop in group.value)
+                Card(
+                  child: ListTile(
+                    title: Text(stop.name),
+                    subtitle: Text(
+                      '${stop.timeLabel} · ${formatTripPrice(stop.amount)}',
                     ),
-                    const SizedBox(height: 8),
-
-                    /// 🔹 SLOTS
-                    ...daySlots.entries.map((slotEntry) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            slotEntry.key.toUpperCase(),
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-
-                          /// 🔹 SHOPS
-                          ...slotEntry.value.map((item) {
-                            return Card(
-                              child: ListTile(
-                                title: Text(item['shopName']),
-                                subtitle: Text(
-                                  "${item['category']} • ₹${item['price']}",
-                                ),
-                                trailing: IconButton(
-                                  icon: const Icon(
-                                    Icons.delete,
-                                    color: Colors.red,
-                                  ),
-                                  onPressed: () async {
-                                    await FirebaseFirestore.instance
-                                        .collection('itinerary_items')
-                                        .doc(item.id)
-                                        .delete();
-
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          "Shop removed from itinerary",
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ),
-                            );
-                          }).toList(),
-
-                          const SizedBox(height: 12),
-                        ],
-                      );
-                    }).toList(),
-
-                    const Divider(thickness: 1),
-                  ],
-                );
-              }).toList(),
+                    trailing: IconButton(
+                      tooltip: 'Remove ${stop.name}',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () =>
+                          _remove(context, docs[stop.id]!, stop.name),
+                    ),
+                  ),
+                ),
             ],
-          );
-        },
-      ),
-    );
-  }
+          ],
+        );
+      },
+    ),
+  );
 }

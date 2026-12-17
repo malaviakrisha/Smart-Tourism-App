@@ -1,132 +1,251 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
-import 'package:smart_tourism/services/trip_query.dart';
 import 'package:smart_tourism/models/itinerary_item.dart';
-import 'package:smart_tourism/services/itinerary_cache_service.dart';
+import 'package:smart_tourism/models/trip_stop.dart';
 import 'package:smart_tourism/screens/maps/itinerary_map_page.dart';
+import 'package:smart_tourism/services/destination_suggestions.dart';
+import 'package:smart_tourism/services/itinerary_cache_service.dart';
+import 'package:smart_tourism/services/trip_query.dart';
+import 'package:smart_tourism/widgets/travel_landscape.dart';
 
 class ChatbotPage extends StatefulWidget {
-  const ChatbotPage({super.key, this.lookup});
-
+  const ChatbotPage({super.key, this.lookup, this.mapBuilder});
   final TripLookup? lookup;
+  final Widget Function(Itinerary)? mapBuilder;
 
   @override
   State<ChatbotPage> createState() => _ChatbotPageState();
 }
 
 class _ChatbotPageState extends State<ChatbotPage> {
-  // Scope form fields and results to this screen. Returning to a new planner
-  // must not restore a previous destination behind an empty text field.
-  String destination = '';
-  String budgetTier = 'budget';
-  int durationDays = 3;
-  bool isLoading = false;
+  final _destination = TextEditingController();
+  final _focus = FocusNode();
+  final _interests = <String>{};
+  final _scroll = ScrollController();
+  final _outcome = GlobalKey();
+  StreamSubscription<User?>? _authChanges;
+  String? _uid;
+  String _budget = 'budget';
+  int _days = 3;
+
+  bool _loading = false;
+  bool _typing = false;
   int _revision = 0;
   String? _inputError;
   String? _requestError;
   TripResult? _result;
 
+  static const _tierNames = {
+    'budget': 'Budget',
+    'moderate': 'Moderate',
+    'luxury': 'Luxury',
+  };
+  static const _stopBudget = {
+    'budget': '₹3,000',
+    'moderate': '₹10,000',
+    'luxury': '₹30,000',
+  };
+  static const _interestNames = {
+    'nature': 'Nature',
+    'adventure': 'Adventure',
+    'spiritual': 'Spiritual',
+    'leisure': 'Leisure',
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_focusChanged);
+    if (widget.lookup == null && Firebase.apps.isNotEmpty) {
+      _uid = FirebaseAuth.instance.currentUser?.uid;
+      _authChanges = FirebaseAuth.instance.authStateChanges().listen((user) {
+        if (!mounted || user?.uid == _uid) return;
+        _uid = user?.uid;
+        _change(() {
+          _destination.clear();
+          _typing = false;
+          _interests.clear();
+        });
+      });
+    }
+  }
+
+  void _focusChanged() {
+    if (!_focus.hasFocus && _typing && mounted) {
+      setState(() => _typing = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _authChanges?.cancel();
+    _focus.removeListener(_focusChanged);
+    _focus.dispose();
+    _destination.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
   void _change(VoidCallback update) {
     setState(() {
       update();
       _revision++;
-      isLoading = false;
+      _loading = false;
       _result = null;
       _inputError = null;
       _requestError = null;
     });
   }
 
+  void _choose(String value) {
+    _change(() {
+      _destination.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
+      _typing = false;
+    });
+    _focus.unfocus();
+  }
+
+  void _clearFilters() => _change(_interests.clear);
+
   Future<void> _generate() async {
-    if (isLoading) return;
-    if (destination.trim().isEmpty || destination.trim().length > 100) {
-      setState(() => _inputError = destination.trim().isEmpty
-          ? 'Enter a destination.'
-          : 'Use 100 characters or fewer.');
+    if (_loading) return;
+    final entered = _destination.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (entered.isEmpty || entered.length > 100) {
+      setState(
+        () => _inputError = entered.isEmpty
+            ? 'Enter a destination.'
+            : 'Use 100 characters or fewer.',
+      );
       return;
     }
-    FocusScope.of(context).unfocus();
+    _focus.unfocus();
     final query = TripQuery(
-      destination: destination, budgetTier: budgetTier, durationDays: durationDays,
+      destination: entered,
+      budgetTier: _budget,
+      durationDays: _days,
+      interests: _interests.toList(),
     );
     final revision = ++_revision;
     bool current() => mounted && revision == _revision;
     setState(() {
-      isLoading = true;
+      _loading = true;
       _result = null;
       _requestError = null;
+      _inputError = null;
+      _typing = false;
     });
     try {
-      final lookup = widget.lookup ?? ItineraryCacheService.instance.getItinerary;
+      final lookup =
+          widget.lookup ?? ItineraryCacheService.instance.getItinerary;
       final result = await lookup(query, current);
-      if (current()) setState(() => _result = result);
+      if (current()) {
+        setState(() => _result = result);
+        _revealOutcome(current);
+      }
     } catch (error) {
       if (current()) {
-        setState(() => _requestError = error is TripFailure
-            ? error.message : 'Could not load this trip. Please try again.');
+        setState(
+          () => _requestError = error is TripFailure
+              ? error.message
+              : 'Could not load this trip. Please try again.',
+        );
+        _revealOutcome(current);
       }
     } finally {
-      if (current()) setState(() => isLoading = false);
+      if (current()) setState(() => _loading = false);
     }
+  }
+
+  void _revealOutcome(bool Function() current) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _outcome.currentContext;
+      if (current() && target != null) {
+        unawaited(
+          Scrollable.ensureVisible(
+            target,
+            duration: const Duration(milliseconds: 180),
+            alignment: 0.08,
+            curve: Curves.easeOut,
+          ),
+        );
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final result = _result;
     return Scaffold(
-      appBar: AppBar(
-        flexibleSpace: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Colors.deepPurple, Colors.indigo],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
-        ),
-        title: const Text(
-          'AI Travel Assistant (RAG)',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-        ),
-        iconTheme: const IconThemeData(color: Colors.white),
-        elevation: 0,
-      ),
-      body: Container(
-        color: Colors.grey.shade50,
+      appBar: AppBar(title: const Text('Plan a trip')),
+      body: SafeArea(
+        top: false,
         child: ListView(
+          controller: _scroll,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
           children: [
-            // Input Controls Card
-            _buildInputCard(),
-            
-            // Results view
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: isLoading
-                  ? const Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          CircularProgressIndicator(color: Colors.deepPurple),
-                          SizedBox(height: 16),
-                          Text(
-                            "Planning your trip…",
-                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+            Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildSearch(context),
+                    const SizedBox(height: 14),
+                    SizedBox(key: _outcome, height: 0),
+                    if (_loading)
+                      const Padding(
+                        padding: EdgeInsets.all(20),
+                        child: Column(
+                          children: [
+                            CircularProgressIndicator(),
+                            SizedBox(height: 12),
+                            Text('Finding places for your trip…'),
+                          ],
+                        ),
+                      )
+                    else if (_requestError != null)
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _requestError!,
+                                key: const Key('trip-request-error'),
+                              ),
+                              TextButton.icon(
+                                onPressed: _generate,
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('Retry'),
+                              ),
+                            ],
                           ),
-                          SizedBox(height: 4),
-                          Text(
-                            "Finding matching places",
-                            style: TextStyle(fontSize: 12, color: Colors.grey),
-                          ),
-                        ],
+                        ),
+                      )
+                    else if (result != null)
+                      _presentPlan(context, result)
+                    else if (!_focus.hasFocus)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(
+                          vertical: 8,
+                          horizontal: 4,
+                        ),
+                        child: Text(
+                          'Choose a destination to see matching attractions, times and costs.',
+                        ),
                       ),
-                    )
-                  : _requestError != null
-                      ? Center(child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Text(_requestError!, textAlign: TextAlign.center)))
-                      : result == null
-                          ? _buildWelcomeState()
-                          : _buildItineraryResult(context, result.trip, result.fromCache),
+                  ],
+                ),
+              ),
             ),
           ],
         ),
@@ -134,141 +253,180 @@ class _ChatbotPageState extends State<ChatbotPage> {
     );
   }
 
-  Widget _buildInputCard() {
+  Widget _buildSearch(BuildContext context) {
+    final theme = Theme.of(context);
+    final schemes = theme.colorScheme;
+    final options = _typing && _focus.hasFocus
+        ? suggestDestination(_destination.text, limit: 4)
+        : const <DestinationSuggestion>[];
     return Card(
-      margin: const EdgeInsets.all(12),
-      elevation: 4,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "Where do you want to explore?",
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.indigo),
-            ),
-            const SizedBox(height: 8),
-            
-            // Destination input
-            TextField(
-              decoration: InputDecoration(
-                hintText: "Try Kerala or Rishikesh",
-                errorText: _inputError,
-                prefixIcon: const Icon(Icons.location_on, color: Colors.indigo),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
-              ),
-              onChanged: (val) => _change(() => destination = val),
-            ),
-            const SizedBox(height: 12),
-            
-            Row(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const ExcludeSemantics(child: TravelLandscape(height: 62)),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Budget Selection
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                Text('Where to?', style: theme.textTheme.headlineSmall),
+                const SizedBox(height: 4),
+                const Text('Plan with 48 curated attractions across India.'),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const Key('trip-destination'),
+                  controller: _destination,
+                  focusNode: _focus,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => unawaited(_generate()),
+                  decoration: InputDecoration(
+                    labelText: 'City or region',
+                    hintText: 'e.g. Kerala or Rishikesh',
+                    errorText: _inputError,
+                    prefixIcon: const Icon(Icons.place_outlined),
+                    suffixIcon: _destination.text.isEmpty
+                        ? null
+                        : IconButton(
+                            onPressed: () {
+                              _choose('');
+                              _focus.requestFocus();
+                            },
+                            icon: const Icon(Icons.clear),
+                            tooltip: 'Clear destination',
+                          ),
+                  ),
+                  onChanged: (_) => _change(() => _typing = true),
+                ),
+                if (_destination.text.trim().isEmpty)
+                  Wrap(
+                    spacing: 6,
                     children: [
-                      const Text(
-                        "Budget Tier",
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey),
-                      ),
-                      const SizedBox(height: 4),
-                      DropdownButtonFormField<String>(
-                        initialValue: budgetTier,
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                      for (final example in const ['Kerala', 'Goa', 'Jaipur'])
+                        ActionChip(
+                          key: ValueKey('trip-example-$example'),
+                          onPressed: () => _choose(example),
+                          label: Text(example),
                         ),
-                        items: const [
-                          DropdownMenuItem(value: "budget", child: Text("Budget")),
-                          DropdownMenuItem(value: "moderate", child: Text("Moderate")),
-                          DropdownMenuItem(value: "luxury", child: Text("Luxury")),
-                        ],
-                        onChanged: (val) {
-                          if (val != null) _change(() => budgetTier = val);
-                        },
-                      ),
                     ],
                   ),
-                ),
-                const SizedBox(width: 12),
-                
-                // Duration Selection
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        "Duration (Days)",
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey),
+                if (options.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border.all(color: schemes.outlineVariant),
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                      const SizedBox(height: 4),
-                      DropdownButtonFormField<int>(
-                        initialValue: durationDays,
+                      child: Column(
+                        children: [
+                          for (final suggestion in options)
+                            ListTile(
+                              dense: true,
+                              leading: Icon(
+                                suggestion.title == suggestion.region
+                                    ? Icons.landscape_outlined
+                                    : Icons.place_outlined,
+                              ),
+                              title: Text(suggestion.title),
+                              subtitle: Text(
+                                suggestion.title == suggestion.region
+                                    ? 'Region'
+                                    : suggestion.region,
+                              ),
+                              onTap: () =>
+                                  _choose(selectedDestination(suggestion)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    SizedBox(
+                      width: 140,
+                      child: DropdownButtonFormField<String>(
                         isExpanded: true,
-                        decoration: InputDecoration(
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                        initialValue: _budget,
+                        decoration: const InputDecoration(
+                          labelText: 'Budget tier',
                         ),
-                        items: List.generate(14, (index) => index + 1)
-                            .map((day) => DropdownMenuItem(value: day, child: Text("$day Days")))
-                            .toList(),
-                        onChanged: (val) {
-                          if (val != null) _change(() => durationDays = val);
+                        items: [
+                          for (final entry in _tierNames.entries)
+                            DropdownMenuItem(
+                              value: entry.key,
+                              child: Text(entry.value),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) _change(() => _budget = value);
                         },
                       ),
-                    ],
+                    ),
+                    SizedBox(
+                      width: 130,
+                      child: DropdownButtonFormField<int>(
+                        isExpanded: true,
+                        initialValue: _days,
+                        decoration: const InputDecoration(
+                          labelText: 'Duration',
+                        ),
+                        items: [
+                          for (var day = 1; day <= 14; day++)
+                            DropdownMenuItem(
+                              value: day,
+                              child: Text(day == 1 ? '1 Day' : '$day Days'),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) _change(() => _days = value);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Up to ${_stopBudget[_budget]} for attraction stops, not per day.',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                Text('Interests (optional)', style: theme.textTheme.titleSmall),
+                Text(
+                  'We prioritize these without hiding other matching places.',
+                  style: theme.textTheme.bodySmall,
+                ),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final interest in _interestNames.entries)
+                      FilterChip(
+                        label: Text(interest.value),
+                        selected: _interests.contains(interest.key),
+                        onSelected: (selected) => _change(() {
+                          if (selected) {
+                            _interests.add(interest.key);
+                          } else {
+                            _interests.remove(interest.key);
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _loading ? null : _generate,
+                    icon: const Icon(Icons.route_outlined),
+                    label: const Text('Generate Route Itinerary'),
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 16),
-            
-            // Action Button
-            SizedBox(
-              width: double.infinity,
-              height: 46,
-              child: ElevatedButton.icon(
-                onPressed: isLoading ? null : _generate,
-                icon: const Icon(Icons.auto_awesome),
-                label: const Text(
-                  "Generate Route Itinerary",
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.indigo,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildWelcomeState() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.map_outlined, size: 72, color: Colors.indigo.withValues(alpha: 0.3)),
-          const SizedBox(height: 16),
-          const Text(
-            "Ready to Plan Your Journey?",
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87),
-          ),
-          const SizedBox(height: 8),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 40),
-            child: Text(
-              "Enter a city or region, then choose a budget and trip length.",
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: Colors.grey),
             ),
           ),
         ],
@@ -276,227 +434,134 @@ class _ChatbotPageState extends State<ChatbotPage> {
     );
   }
 
-  Widget _buildItineraryResult(BuildContext context, Itinerary itinerary, bool isOffline) {
-
-    return ListView(
-      primary: false,
-      physics: const NeverScrollableScrollPhysics(),
-      shrinkWrap: true,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+  Widget _presentPlan(BuildContext context, TripResult result) {
+    final Itinerary trip = result.trip;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final stops = TripStop.inOrder(trip.checkpoints.map(TripStop.checkpoint));
+    final byDay = <int?, List<TripStop>>{};
+    for (final stop in stops) {
+      (byDay[stop.day] ??= []).add(stop);
+    }
+    final noMatch = stops.isEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Offline Status Warning Banner
-        if (isOffline)
+        if (result.fromCache)
           Card(
-            color: Colors.amber.shade50,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  Icon(Icons.offline_bolt, color: Colors.amber.shade800),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      "Saved copy from the last 24 hours. Reconnect for updates.",
-                      style: TextStyle(color: Colors.amber.shade900, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                ],
+            color: colors.tertiaryContainer,
+            child: const Padding(
+              padding: EdgeInsets.all(12),
+              child: Text(
+                'Saved copy from the last 24 hours. Reconnect for updates.',
               ),
             ),
           ),
-
-        // General Itinerary Meta Info Card
         Card(
-          color: Colors.indigo.shade900,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          color: colors.primaryContainer,
+          margin: EdgeInsets.zero,
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        "Trip to ${itinerary.destination}",
-                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.white),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.white24,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        itinerary.budgetTier.toUpperCase(),
-                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
                 Text(
-                  "Duration: ${itinerary.durationDays} Days  •  Estimated Total: ₹${itinerary.totalCost}",
-                  style: const TextStyle(color: Colors.white70, fontSize: 14),
+                  'Trip to ${trip.destination}',
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    color: colors.onPrimaryContainer,
+                  ),
                 ),
-                const SizedBox(height: 12),
-                
-                // Link Button to Google Maps Plotted Route
-                if (itinerary.isValid && itinerary.checkpoints.isNotEmpty)
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => ItineraryMapPage(itineraryId: itinerary.id),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.map, color: Colors.indigo),
-                      label: const Text(
-                        "Plot Route on OpenStreetMap",
-                        style: TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                    ),
+                const SizedBox(height: 6),
+                if (noMatch)
+                  const Text('No matching stops')
+                else if (!trip.isValid)
+                  const Text('Partial plan'),
+                if (!noMatch)
+                  Text(
+                    '${trip.durationDays} days · ${formatTripPrice(trip.totalCost)} estimated for attractions',
                   ),
               ],
             ),
           ),
         ),
-        
-        // Agent validation errors warning card
-        if (itinerary.validationErrors.isNotEmpty && !isOffline)
-          Card(
-            color: Colors.red.shade50,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.warning, color: Colors.red.shade800),
-                      const SizedBox(width: 8),
-                      Text(
-                        "Validator Alerts (${itinerary.validationErrors.length})",
-                        style: TextStyle(color: Colors.red.shade900, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  ...itinerary.validationErrors.map((err) => Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text(
-                          "• $err",
-                          style: TextStyle(color: Colors.red.shade700, fontSize: 13),
-                        ),
-                      )),
-                ],
-              ),
-            ),
-          ),
-          
-        const SizedBox(height: 12),
-        const Padding(
-          padding: EdgeInsets.only(left: 8, bottom: 8),
-          child: Text(
-            "PLANNED ROUTE SEQUENCE",
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey),
-          ),
-        ),
-
-        // Render checkpoints list
-        if (itinerary.checkpoints.isEmpty)
-          const Center(
-            child: Padding(
-              padding: EdgeInsets.all(32),
-              child: Text("No checkpoints available for this itinerary."),
-            ),
-          )
-        else
-          ...List.generate(itinerary.checkpoints.length, (index) {
-            final cp = itinerary.checkpoints[index];
-            return Row(
+        if (!trip.isValid)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Timeline Line and Dot
-                Column(
+                for (final error in trip.validationErrors)
+                  Padding(padding: const EdgeInsets.all(4), child: Text(error)),
+                Wrap(
+                  spacing: 8,
                   children: [
-                    Container(
-                      width: 14,
-                      height: 14,
-                      margin: const EdgeInsets.only(top: 14),
-                      decoration: const BoxDecoration(
-                        color: Colors.deepPurple,
-                        shape: BoxShape.circle,
-                      ),
+                    TextButton(
+                      onPressed: () {
+                        _focus.requestFocus();
+                        _scroll.animateTo(
+                          0,
+                          duration: const Duration(milliseconds: 180),
+                          curve: Curves.easeOut,
+                        );
+                      },
+                      child: const Text('Change destination'),
                     ),
-                    if (index < itinerary.checkpoints.length - 1)
-                      Container(
-                        width: 2,
-                        height: 70,
-                        color: Colors.deepPurple.shade200,
+                    if (_interests.isNotEmpty)
+                      TextButton(
+                        onPressed: _clearFilters,
+                        child: const Text('Clear filters'),
                       ),
                   ],
                 ),
-                const SizedBox(width: 12),
-                
-                // Checkpoint Card details
-                Expanded(
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.grey.shade200,
-                          offset: const Offset(0, 2),
-                          blurRadius: 4,
-                        ),
-                      ],
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          cp.name,
-                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.black87),
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              "⏰ ${cp.recommendedHour.toUpperCase()}",
-                              style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
-                            ),
-                            Text(
-                              "Estimated: ₹${cp.cost.toInt()}",
-                              style: const TextStyle(fontSize: 13, color: Colors.indigo, fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+              ],
+            ),
+          ),
+        if (!noMatch) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              result.fromCache
+                  ? 'Opening times and availability are not live in a saved copy.'
+                  : trip.availabilityNote ??
+                        'Opening times and availability were not confirmed. Nothing is booked.',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+          if (stops.any((stop) => stop.hasCoordinates))
+            OutlinedButton.icon(
+              icon: const Icon(Icons.map_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      widget.mapBuilder?.call(trip) ??
+                      ItineraryMapPage.generated(itinerary: trip),
+                ),
+              ),
+              label: const Text('View stops on map'),
+            ),
+          const SizedBox(height: 8),
+          for (final day in byDay.entries) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text(
+                day.key == null
+                    ? 'Stops without a scheduled day'
+                    : 'Day ${day.key}',
+                style: theme.textTheme.titleMedium,
+              ),
+            ),
+            for (final stop in day.value)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.place_outlined),
+                  title: Text(stop.name),
+                  subtitle: Text(
+                    '${stop.timeLabel} · ${formatTripPrice(stop.amount)}',
                   ),
                 ),
-              ],
-            );
-          }),
-        const SizedBox(height: 24),
+              ),
+          ],
+        ],
       ],
     );
   }
