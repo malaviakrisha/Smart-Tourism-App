@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/booking_model.dart';
+import 'booking_visit_dialog.dart';
 
 class BookingList extends StatelessWidget {
   const BookingList({
@@ -52,6 +53,7 @@ class BookingList extends StatelessWidget {
         itemBuilder: (context, i) {
           final booking = bookings[i];
           final content = details?.call(booking);
+          final visit = booking.visit;
           final styles = Theme.of(context).textTheme;
           return Card(
             margin: EdgeInsets.zero,
@@ -63,6 +65,13 @@ class BookingList extends StatelessWidget {
                   Text(booking.shopName, style: styles.titleMedium),
                   const SizedBox(height: 4),
                   Text(booking.statusLabel),
+                  const SizedBox(height: 6),
+                  Text(
+                    visit == null
+                        ? 'Visit date and time slot not specified.'
+                        : bookingVisitLabel(context, visit),
+                  ),
+
                   if (content != null) ...[const Divider(height: 24), content],
                 ],
               ),

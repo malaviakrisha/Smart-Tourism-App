@@ -40,6 +40,7 @@ def test_offline_suggestions_derive_from_the_48_places_and_always_resolve():
 
 def test_original_kerala_plan_has_explicit_days_in_order(client):
     data = plan(client, "  Kerala, INDIA  ")
+    assert data["region"] == "Kerala"
     checkpoints = data["checkpoints"]
     assert data["total_cost"] == 2300 and data["is_valid"]
     assert [item["day_number"] for item in checkpoints] == [1, 1, 2, 3]
@@ -63,7 +64,9 @@ def test_partial_and_no_match_never_call_unrelated_places_valid(client):
     too_long = plan(client, "Munnar, Kerala", days=14)
     assert not too_long["is_valid"] and too_long["validation_errors"]
     assert [item["name"] for item in too_long["checkpoints"]] == ["Munnar Tea Gardens"]
+    assert too_long["region"] == "Kerala"
     unknown = plan(client, "City outside catalogue")
+    assert unknown["region"] is None
     assert not unknown["is_valid"] and not unknown["checkpoints"]
 
 

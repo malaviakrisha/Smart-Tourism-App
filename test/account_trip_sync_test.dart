@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_tourism/services/india_regions.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:smart_tourism/auth.dart';
@@ -321,10 +322,13 @@ void main() {
     tester,
   ) async {
     var calls = 0;
+    final index = (await tester.runAsync(IndiaRegionIndex.load))!;
     await tester.pumpWidget(
       MaterialApp(
         home: CreateItineraryPage(
-          save: (name) async {
+          regions: () async => index,
+          save: (name, region) async {
+            expect(region, 'Goa');
             calls++;
             throw StateError('Storage offline');
           },
@@ -335,6 +339,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, 0);
     await tester.enterText(find.byType(TextField), 'Goa in January');
+    await tester.tap(find.text('Save trip'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Choose the state'), findsOneWidget);
+    final field = find.byType(DropdownButtonFormField<String>);
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Goa').last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save trip'));
     await tester.pumpAndSettle();
     expect(calls, 1);

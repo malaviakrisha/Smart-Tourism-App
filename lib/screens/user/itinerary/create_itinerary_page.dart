@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../../services/itinerary_cache_service.dart';
+import '../../../services/india_regions.dart';
 
 class CreateItineraryPage extends StatefulWidget {
-  const CreateItineraryPage({super.key, this.save});
-  final Future<void> Function(String)? save;
+  const CreateItineraryPage({super.key, this.save, this.regions});
+  final Future<void> Function(String, String)? save;
+  final Future<IndiaRegionIndex> Function()? regions;
 
   @override
   State<CreateItineraryPage> createState() => _CreateItineraryPageState();
@@ -12,6 +14,8 @@ class CreateItineraryPage extends StatefulWidget {
 
 class _CreateItineraryPageState extends State<CreateItineraryPage> {
   final _title = TextEditingController();
+  late final _regions = (widget.regions ?? IndiaRegionIndex.load)();
+  String? _region;
   bool _saving = false;
   String? _error;
 
@@ -28,15 +32,26 @@ class _CreateItineraryPageState extends State<CreateItineraryPage> {
       setState(() => _error = 'Enter a trip name.');
       return;
     }
+    final region = _region;
+    if (region == null) {
+      setState(
+        () => _error = 'Choose the state or union territory for this trip.',
+      );
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
     });
     try {
-      final save =
-          widget.save ??
-          ItineraryCacheService.instance.queueOfflineItineraryCreation;
-      await save(text);
+      if (widget.save != null) {
+        await widget.save!(text, region);
+      } else {
+        await ItineraryCacheService.instance.queueOfflineItineraryCreation(
+          text,
+          region: region,
+        );
+      }
       if (mounted) Navigator.of(context).pop();
     } catch (_) {
       if (mounted) {
@@ -65,6 +80,37 @@ class _CreateItineraryPageState extends State<CreateItineraryPage> {
               hintText: 'Weekend in Kochi',
             ),
           ),
+          FutureBuilder<IndiaRegionIndex>(
+            future: _regions,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return const Text('Could not load trip states.');
+              }
+              final index = snapshot.data;
+              if (index == null) return const LinearProgressIndicator();
+              return DropdownButtonFormField<String>(
+                initialValue: _region,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Trip state or union territory',
+                ),
+                items: [
+                  for (final state in index.regions)
+                    DropdownMenuItem(
+                      value: state,
+                      child: Text(state, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: _saving
+                    ? null
+                    : (value) => setState(() {
+                        _region = value;
+                        _error = null;
+                      }),
+              );
+            },
+          ),
+          const SizedBox(height: 12),
           const Text(
             'Saved on this device first. It will sync with your account when you reconnect.',
           ),

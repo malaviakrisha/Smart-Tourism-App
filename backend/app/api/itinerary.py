@@ -4,6 +4,7 @@ from typing import Annotated, List, Literal
 import logging
 from app.core.security import get_current_user
 from app.agents.travel_graph import travel_agent_graph
+from app.services.catalogue_search import match_destination
 
 router = APIRouter()
 logger = logging.getLogger("app.api.itinerary")
@@ -30,6 +31,7 @@ class ItineraryResponse(BaseModel):
     # Distinguish pre-fix samples labelled as the requested destination.
     catalogue_version: str = "fixed-48-v1"
     destination: str
+    region: str | None = None
     duration_days: int
     budget_tier: str
     total_cost: float
@@ -92,7 +94,11 @@ async def generate_itinerary(
                 )
             )
             
+        # Resolve the verified region from the exact same fixed catalogue as
+        # the planner. Never derive it from free-text or an LLM response.
+        matches = match_destination(query.destination)
         return ItineraryResponse(
+            region=matches[0]["region"] if matches else None,
             destination=query.destination,
             duration_days=query.duration_days,
             budget_tier=query.budget_tier,

@@ -6,6 +6,7 @@ import '../../models/booking_model.dart';
 import '../../models/shop_model.dart';
 import '../../services/booking_service.dart';
 import '../../services/db_service.dart';
+import '../../widgets/booking_visit_dialog.dart';
 import '../../widgets/shop_photo.dart';
 import '../user/itinerary/select_itinerary_sheet.dart';
 
@@ -24,6 +25,7 @@ class _ShopDetailsPageState extends State<ShopDetailsPage> {
   Stream<DocumentSnapshot<Map<String, dynamic>>>? _profile;
   Stream<List<Booking>>? _bookingStream;
   bool _requesting = false;
+  bool _choosingVisit = false;
   bool _submitted = false;
   int _countAtSend = 0;
   String? _notice;
@@ -51,7 +53,28 @@ class _ShopDetailsPageState extends State<ShopDetailsPage> {
   bool _isCurrent(String uid) =>
       mounted && FirebaseAuth.instance.currentUser?.uid == uid;
 
-  Future<void> _request(String uid, int count) async {
+  Future<void> _scheduleAndRequest(
+    Shop shop,
+    String uid,
+    int count,
+    bool declinedOnly,
+  ) async {
+    if (_choosingVisit || _requesting || !_isCurrent(uid)) return;
+    setState(() => _choosingVisit = true);
+    try {
+      final visit = await showDialog<BookingVisit>(
+        context: context,
+        builder: (_) => BookingVisitDialog(shopName: shop.name),
+      );
+      if (visit == null || !_isCurrent(uid)) return;
+      if (declinedOnly) _submitted = false;
+      await _request(uid, count, visit);
+    } finally {
+      if (mounted) setState(() => _choosingVisit = false);
+    }
+  }
+
+  Future<void> _request(String uid, int count, BookingVisit visit) async {
     if (_requesting || _submitted || !_isCurrent(uid)) return;
     setState(() {
       _requesting = true;
@@ -62,13 +85,14 @@ class _ShopDetailsPageState extends State<ShopDetailsPage> {
       final sent = await BookingService().request(
         travellerId: uid,
         shopId: widget.shopId,
+        visit: visit,
         isCurrent: () => _isCurrent(uid),
       );
       if (_isCurrent(uid)) {
         setState(() {
           _submitted = true;
           _notice = sent
-              ? 'Booking request sent.'
+              ? 'Booking request sent: ${bookingVisitLabel(context, visit)}.'
               : 'A request already exists for this shop.';
         });
       }
@@ -107,6 +131,7 @@ class _ShopDetailsPageState extends State<ShopDetailsPage> {
           !snap.hasError &&
           status == null &&
           (!_submitted || declinedOnly) &&
+          !_choosingVisit &&
           !_requesting &&
           shop.ownerId.isNotEmpty &&
           shop.ownerId != uid;
@@ -122,10 +147,12 @@ class _ShopDetailsPageState extends State<ShopDetailsPage> {
           else
             FilledButton.icon(
               onPressed: canRequest
-                  ? () {
-                      if (declinedOnly) _submitted = false;
-                      _request(uid, rows.length);
-                    }
+                  ? () => _scheduleAndRequest(
+                      shop,
+                      uid,
+                      rows.length,
+                      declinedOnly,
+                    )
                   : null,
               icon: const Icon(Icons.calendar_today_outlined),
               label: Text(label),

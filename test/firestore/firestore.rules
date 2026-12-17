@@ -84,13 +84,19 @@ service cloud.firestore {
     match /booking_requests/{id} {
       allow get: if traveller() && !exists(/databases/$(database)/documents/booking_requests/$(id));
       allow read: if admin() || mine(resource.data.touristId) || mine(resource.data.artistId);
+      function validVisit(d) {
+        return d.visitDate is string && d.visitDate.matches(
+          '^[0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-9]))$'
+        ) && d.visitSlot in ['morning','afternoon','evening'];
+      }
       function requestMatches(d) {
         let shop = get(/databases/$(database)/documents/marketplace/$(d.shopId)).data;
         return traveller() && mine(d.touristId) && d.touristName == profile().name
           && d.artistId == shop.ownerId && d.shopName == shop.name
           && d.createdAt == request.time && d.status == 'pending'
+          && validVisit(d)
           && d.keys().hasOnly(['shopId','shopName','touristId','touristName',
-                              'artistId','status','createdAt']);
+                              'artistId','status','createdAt','visitDate','visitSlot']);
       }
       function approvedContact(d) {
         return !('artistContact' in d) ||

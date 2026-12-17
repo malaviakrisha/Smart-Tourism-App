@@ -46,6 +46,7 @@ class Checkpoint {
 class Itinerary {
   final String id;
   final String destination;
+  final String? region;
   final int durationDays;
   final String budgetTier;
   final double totalCost;
@@ -58,6 +59,7 @@ class Itinerary {
   const Itinerary({
     required this.id,
     required this.destination,
+    this.region,
     required this.durationDays,
     required this.budgetTier,
     required this.totalCost,
@@ -73,6 +75,7 @@ class Itinerary {
     return Itinerary(
       id: id,
       destination: map['destination'] as String? ?? '',
+      region: map['region'] as String?,
       durationDays: (map['duration_days'] ?? map['durationDays']) as int? ?? 1,
       budgetTier:
           (map['budget_tier'] ?? map['budgetTier']) as String? ?? 'budget',
@@ -93,6 +96,7 @@ class Itinerary {
 
   Map<String, dynamic> toMap() => {
     'destination': destination,
+    if (region != null) 'region': region,
     'duration_days': durationDays,
     'budget_tier': budgetTier,
     'total_cost': totalCost,

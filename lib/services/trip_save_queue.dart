@@ -12,6 +12,7 @@ class PendingTrip {
   final String id;
   final String title;
   final String revision;
+  final String? region;
   final Itinerary? plan;
 
   PendingTrip({
@@ -19,10 +20,16 @@ class PendingTrip {
     required this.id,
     required this.title,
     required this.revision,
+    this.region,
     this.plan,
   });
 
-  factory PendingTrip.create(String uid, String title, {Itinerary? plan}) {
+  factory PendingTrip.create(
+    String uid,
+    String title, {
+    Itinerary? plan,
+    String? region,
+  }) {
     final text = title.trim();
     if (uid.isEmpty || text.isEmpty || text.length > 120) {
       throw const FormatException('Enter a trip name (up to 120 characters).');
@@ -39,6 +46,7 @@ class PendingTrip {
       plan: plan,
       id: plan?.id ?? 'custom_${const Uuid().v4()}',
       revision: const Uuid().v4(),
+      region: plan?.region ?? region,
     );
   }
 
@@ -51,6 +59,7 @@ class PendingTrip {
     'id': id,
     'revision': revision,
     'title': title,
+    if (region != null) 'region': region,
     if (plan != null) 'plan': plan!.toMap(),
   });
 
@@ -79,6 +88,7 @@ class PendingTrip {
         id: id,
         title: map['title'] as String,
         revision: map['revision'] as String,
+        region: (map['region'] as String?) ?? plan?.region,
         plan: plan,
       );
     } on FormatException {

@@ -77,13 +77,23 @@ test('only the assigned artist decides pending bookings; private profiles stay p
   }));
   const path='booking_requests/request_alice_shop_0';
   await assertSucceeds(read(a,path));
-  await assertSucceeds(put(a,path,{
+  const request={
     shopId:'shop',shopName:'Studio',artistId:'artist',touristId:'alice',touristName:'alice',
     status:'pending',createdAt:serverTimestamp(),
-  }));
+  };
+  await assertFails(put(a,path,request));
+  await assertFails(put(a,path,{...request,visitDate:'2028-04-20',visitSlot:'9-10'}));
+  await assertFails(put(a,path,{...request,visitDate:'2028-04-31',visitSlot:'afternoon'}));
+  await assertSucceeds(put(a,path,{...request,visitDate:'2028-04-20',visitSlot:'afternoon'}));
+  const memberCopy = await assertSucceeds(read(art,path));
+  assert.equal(memberCopy.data().visitDate,'2028-04-20');
+  assert.equal(memberCopy.data().visitSlot,'afternoon');
   await assertFails(read(b,path));
   await assertFails(read(a,'users/artist'));
   await assertFails(updateDoc(doc(a,path), {status:'accepted',decidedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(art,path),{
+    status:'accepted',decidedAt:serverTimestamp(),visitSlot:'evening',
+  }));
   await assertSucceeds(updateDoc(doc(art,path),{status:'accepted',decidedAt:serverTimestamp(),
     artistContact:{name:'artist',email:'artist@example.test'}}));
   await assertFails(updateDoc(doc(art,path), {status:'rejected',decidedAt:serverTimestamp()}));

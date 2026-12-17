@@ -77,10 +77,13 @@ class ItineraryCacheService {
     return result;
   }
 
-  Future<void> queueOfflineItineraryCreation(String title) async {
+  Future<void> queueOfflineItineraryCreation(
+    String title, {
+    String? region,
+  }) async {
     final uid = _uid;
     if (uid == null) throw StateError('Sign in to save a trip.');
-    final trip = PendingTrip.create(uid, title);
+    final trip = PendingTrip.create(uid, title, region: region);
     await _queue.enqueue(trip);
     unawaited(syncPendingCreations());
   }
@@ -153,6 +156,7 @@ class ItineraryCacheService {
           if (previous?['createdAt'] == null)
             'createdAt': FieldValue.serverTimestamp(),
           'updatedAt': FieldValue.serverTimestamp(),
+          if (item.region != null) 'region': item.region,
           if (plan != null) ...{
             'source': 'planner',
             'budgetTier': plan.budgetTier,

@@ -8,7 +8,16 @@ import '../../widgets/booking_list.dart';
 import 'artist_payment_page.dart';
 
 class ArtistBookingsPage extends StatefulWidget {
-  const ArtistBookingsPage({super.key});
+  const ArtistBookingsPage({
+    super.key,
+    this.artistId,
+    this.watchRequests,
+    this.demoAccess,
+  });
+
+  final String? artistId;
+  final Stream<List<Booking>> Function(String artistId)? watchRequests;
+  final ArtistDemoAccess? demoAccess;
 
   @override
   State<ArtistBookingsPage> createState() => _ArtistBookingsPageState();
@@ -23,12 +32,15 @@ class _ArtistBookingsPageState extends State<ArtistBookingsPage> {
   @override
   void initState() {
     super.initState();
-    _uid = FirebaseAuth.instance.currentUser?.uid;
+    _uid = widget.artistId ?? FirebaseAuth.instance.currentUser?.uid;
     if (_uid case final uid?) {
-      _stream = BookingService().watchArtist(uid);
-      _access = ArtistDemoAccess.instance();
+      _stream = _watch(uid);
+      _access = widget.demoAccess ?? ArtistDemoAccess.instance();
     }
   }
+
+  Stream<List<Booking>> _watch(String uid) =>
+      widget.watchRequests?.call(uid) ?? BookingService().watchArtist(uid);
 
   bool _current(String uid) =>
       mounted &&
@@ -135,9 +147,7 @@ class _ArtistBookingsPageState extends State<ArtistBookingsPage> {
                       child: BookingList(
                         stream: stream,
                         empty: 'No booking requests yet.',
-                        onRetry: () => setState(
-                          () => _stream = BookingService().watchArtist(uid),
-                        ),
+                        onRetry: () => setState(() => _stream = _watch(uid)),
                         details: (booking) => Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [

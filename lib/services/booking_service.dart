@@ -40,8 +40,12 @@ class BookingService {
   Future<bool> request({
     required String travellerId,
     required String shopId,
+    required BookingVisit visit,
     required bool Function() isCurrent,
   }) async {
+    if (visit.isBefore(DateTime.now())) {
+      throw const BookingFailure('Choose today or a future visit date.');
+    }
     final history = await _travellerShop(
       travellerId,
       shopId,
@@ -70,6 +74,9 @@ class BookingService {
           'This shop is no longer accepting booking requests.',
         );
       }
+      if (visit.isBefore(DateTime.now())) {
+        throw const BookingFailure('Choose today or a future visit date.');
+      }
       tx.set(newRef, {
         'shopId': shopId,
         'shopName': shopText(data['name'], 'Unnamed shop'),
@@ -78,6 +85,7 @@ class BookingService {
         'artistId': seller,
         'status': 'pending',
         'createdAt': FieldValue.serverTimestamp(),
+        ...visit.toMap(),
       });
       return true;
     });
