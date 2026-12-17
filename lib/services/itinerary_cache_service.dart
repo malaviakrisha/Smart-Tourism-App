@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'trip_query.dart';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:hive_flutter/hive_flutter.dart';
@@ -16,70 +18,40 @@ class ItineraryCacheService {
   static final ItineraryCacheService instance = ItineraryCacheService._internal();
   ItineraryCacheService._internal();
 
-  /// 🔹 FETCH ITINERARY
-  /// Tries to query remote FastAPI server. If offline or error, loads from Hive cache.
-  Future<Itinerary> getItinerary({
-    required String destination,
-    required String budgetTier,
-    required int durationDays,
-    List<String>? interests,
-  }) async {
-    final String cacheKey = "${destination.toLowerCase()}_${budgetTier}_$durationDays";
-    
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) throw Exception("User is not authenticated via Firebase.");
-      
-      // Retrieve authenticated headers (automatically injects the backend JWT)
-      final headers = await BackendAuthService.instance.getAuthHeaders();
-      
-      // Make HTTP request to FastAPI backend
-      final response = await http.post(
-        Uri.parse("$_backendUrl/api/v1/itinerary/query"),
-        headers: headers,
-        body: jsonEncode({
-          'destination': destination,
-          'budget_tier': budgetTier,
-          'duration_days': durationDays,
-          'interests': interests ?? [],
-        }),
-      ).timeout(const Duration(seconds: 15));
-
-      if (response.statusCode == 200) {
-        final Map<String, dynamic> data = jsonDecode(response.body);
-        
-        // Cache the raw JSON string in Hive
-        await _cacheBox.put(cacheKey, response.body);
-        
-        final itinerary = Itinerary.fromMap(cacheKey, data);
-        
-        // Save to Firestore in background for centralized cloud backup
-        _backupToFirestore(itinerary);
-        
-        return itinerary;
-      } else {
-        throw HttpException("Server returned status: ${response.statusCode}");
-      }
-    } catch (e) {
-      // Offline or network error -> Attempt Hive Cache Read
-      final cachedJson = _cacheBox.get(cacheKey);
-      if (cachedJson != null) {
-        final Map<String, dynamic> data = jsonDecode(cachedJson);
-        return Itinerary.fromMap(cacheKey, data);
-      }
-      
-      // No cache exists -> generate local fallback itinerary to prevent crashing
-      return Itinerary(
-        id: cacheKey,
-        destination: destination,
-        durationDays: durationDays,
-        budgetTier: budgetTier,
-        totalCost: 0.0,
-        checkpoints: [],
-        isValid: false,
-        validationErrors: ["Unable to contact server. No offline cached itinerary found for this destination."],
-      );
+  Future<TripResult> getItinerary(TripQuery query, bool Function() active) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      throw const TripFailure('Sign in to plan your trip.');
     }
+    bool current() => active() && FirebaseAuth.instance.currentUser?.uid == uid;
+    final result = await query.load(
+      uid: uid,
+      isCurrent: current,
+      read: (key) => _cacheBox.get(key),
+      write: (key, value) => _cacheBox.put(key, value),
+      remove: (key) => _cacheBox.delete(key),
+      send: () async {
+        try {
+          final headers = await BackendAuthService.instance.getAuthHeaders();
+          if (!current()) throw StateError('Search or account changed.');
+          return await http.post(
+            Uri.parse("$_backendUrl/api/v1/itinerary/query"),
+            headers: headers,
+            body: jsonEncode(query.toJson()),
+          );
+        } on FirebaseAuthException catch (error) {
+          if (error.code == 'network-request-failed') {
+            throw const SocketException('Offline');
+          }
+          rethrow;
+        }
+      },
+    );
+    if (!current()) throw StateError('Search or account changed.');
+    if (!result.fromCache && result.trip.isValid) {
+      unawaited(_backupToFirestore(result.trip));
+    }
+    return result;
   }
 
   /// 🔹 OFFLINE UPDATE QUEUE & SYNCHRONIZER

@@ -2,6 +2,7 @@ import json
 import logging
 from typing import TypedDict, List, Dict, Any
 from langgraph.graph import StateGraph, END
+from app.services.catalogue import TOURISM_DATA
 from app.services.qdrant_service import fetch_spatial_matches
 from app.services.firestore_wrapper import check_vendor_availability
 from app.agents.llm_client import generate_text
@@ -17,100 +18,91 @@ class GraphState(TypedDict):
     validation_errors: List[str]
     is_valid: bool
     iterations: int
+    selection_error: str
 
 async def planner_node_fn(state: GraphState) -> dict:
-    """Queries vector storage and compiles a spatial-temporal itinerary draft."""
-    destination = state["destination"]
-    iterations = state.get("iterations", 0) + 1
-    
-    # Execute RAG query against Qdrant Cloud
-    matches = fetch_spatial_matches(destination, limit=10)
-    
-    # Format vector context
-    context_lines = []
-    for idx, m in enumerate(matches):
-        p = m.payload
-        context_lines.append(
-            f"- Location: {p.get('name')}, Lat: {p.get('lat')}, Lon: {p.get('lon')}, Est Cost: ₹{p.get('price_estimate', 0)}"
+    """Constrain both the optional AI and the local fallback to the requested place."""
+    matches = fetch_spatial_matches(state["destination"], limit=len(TOURISM_DATA))
+    candidates = [point.payload for point in matches]
+    # A stable sort preserves any vector ranking for equally priced stops.
+    candidates.sort(key=lambda item: item["price_estimate"])
+    if len(candidates) > 1:
+        prompt = json.dumps({
+            "destination": state["destination"],
+            "days": state["duration_days"],
+            "budget_inr": state["budget_limit"],
+            "feedback": state.get("validation_errors", []),
+            "options": [
+                {"id": i, "name": place["name"], "cost": place["price_estimate"]}
+                for i, place in enumerate(candidates)
+            ],
+        })
+        answer = await generate_text(
+            prompt, "Rank these places for this trip. Return a JSON array of unique integer IDs only."
         )
-    context_text = "\n".join(context_lines)
-    
-    # Base instructions for drafting itinerary
-    system_instruction = (
-        "You are an expert travel planner agent. You generate structural itineraries in valid JSON. "
-        "Your output must be a raw JSON array of objects only, containing precisely the keys: "
-        "'name', 'lat', 'lon', 'cost', 'time_slot', 'recommended_hour', 'day_number'. "
-        "'day_number' is an integer starting from 1 representing which day of the trip this stop belongs to. "
-        "Distribute stops evenly across all days. Keep your answer strictly to JSON."
-    )
-    
-    # Handle feedback loop (if validator logged errors on previous run)
-    feedback_prompt = ""
-    if state["validation_errors"]:
-        feedback_prompt = (
-            f"\n\nCRITICAL FIX NEEDED: Your previous itinerary draft was rejected with the following errors:\n"
-            + "\n".join([f"- {err}" for err in state["validation_errors"]])
-            + "\n\nPlease modify the itinerary. Change the overbooked spots, select alternative times, "
-            f"or reduce the cost to stay within the budget limit of ₹{state['budget_limit']}."
-        )
-        
-    prompt = (
-        f"Generate a {state['duration_days']}-day itinerary for '{destination}' with EXACTLY {state['duration_days'] * 2} or more total stops.\n"
-        f"Spread the stops evenly — approximately 2-3 stops per day across all {state['duration_days']} days.\n"
-        f"Use the following available attractions as your reference (use ONLY attractions from this destination region):\n{context_text}\n"
-        f"Available budget limit: ₹{state['budget_limit']}\n"
-        f"{feedback_prompt}\n"
-        "Draft a structured sequence of checkpoints. "
-        "Provide your output ONLY as a raw JSON list of checkpoint objects with format:\n"
-        '[\n  {"name": "Attraction Name", "lat": 30.12, "lon": 78.34, "cost": 500, "time_slot": "09:00 - 11:00", "recommended_hour": "morning", "day_number": 1}\n]'
-    )
-    
-    # Call the API client (Groq Llama 3 -> Gemini Fallback -> Mock fallback)
-    llm_output = await generate_text(prompt, system_instruction)
-    
-    # Parse output to verify JSON array format
-    clean_itinerary = []
-    try:
-        # Strip potential markdown tick wraps (e.g. ```json ... ```)
-        cleaned = llm_output.strip()
-        if cleaned.startswith("```json"):
-            cleaned = cleaned[7:]
-        if cleaned.endswith("```"):
-            cleaned = cleaned[:-3]
-        cleaned = cleaned.strip()
-        
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, list):
-            clean_itinerary = parsed
-        else:
-            logger.warning("LLM didn't return a JSON array list.")
-    except Exception as e:
-        logger.error(f"Failed to parse LLM itinerary JSON: {e}. Output was: {llm_output}")
-        # Programmatic RAG fallback using context matches if JSON parsing failed
-        clean_itinerary = [
-            {
-                "name": m.payload["name"],
-                "lat": m.payload["lat"],
-                "lon": m.payload["lon"],
-                "cost": m.payload["price_estimate"],
-                "time_slot": "09:00 - 11:00",
-                "recommended_hour": "morning"
-            }
-            for m in matches[:state["duration_days"] * 2] # 2 stops per day
-        ]
-        
+        try:
+            ranking = json.loads(answer)
+            if (isinstance(ranking, list) and ranking
+                    and all(type(i) is int and 0 <= i < len(candidates) for i in ranking)
+                    and len(set(ranking)) == len(ranking)):
+                ranking.extend(i for i in range(len(candidates)) if i not in ranking)
+                candidates = [candidates[i] for i in ranking]
+        except (ValueError, TypeError, RecursionError):
+            logger.warning("Invalid ranking; using local destination matches.")
+
+    days = state["duration_days"]
+    remaining = state["budget_limit"]
+    # Reserve enough for one place per day when the catalogue allows it.
+    cheapest = sorted(place["price_estimate"] for place in candidates)
+    target = min(days, len(cheapest))
+    while target and sum(cheapest[:target]) > remaining:
+        target -= 1
+    selected = []
+    for i, item in enumerate(candidates):
+        needed = max(0, target - len(selected) - 1)
+        reserve = sum(sorted(p["price_estimate"] for p in candidates[i + 1:])[:needed])
+        if item["price_estimate"] + reserve <= remaining:
+            selected.append(item)
+            remaining -= item["price_estimate"]
+        if len(selected) == days * 2:
+            break
+
+    # Keep each place's catalogue coordinates and cost, even with AI ranking.
+    stops = []
+    base, extra = divmod(len(selected), days)
+    for day in range(1, days + 1):
+        for index in range(base + (day <= extra)):
+            item = selected[len(stops)]
+            stops.append({
+                "name": item["name"], "lat": item["lat"], "lon": item["lon"],
+                "cost": item["price_estimate"], "day_number": day,
+                "time_slot": "09:00 - 11:00" if index == 0 else "14:00 - 16:00",
+                "recommended_hour": "morning" if index == 0 else "afternoon",
+            })
+
+    selection_error = ""
+    if not candidates:
+        selection_error = "No matching attractions. Try another city or region."
+    elif not stops:
+        selection_error = "No matching attractions within this budget. Try a higher budget."
+    elif len(stops) < days:
+        selection_error = "Too few matching stops for every day. Try fewer days or a wider region."
     return {
-        "raw_itinerary": clean_itinerary, 
+        "raw_itinerary": stops,
+        "selection_error": selection_error,
         "validation_errors": [],
-        "iterations": iterations
+        "iterations": state.get("iterations", 0) + 1,
     }
+
 
 def validator_node_fn(state: GraphState) -> dict:
     """Verifies each itinerary checkpoint against live Firestore vendor configurations."""
     errors = []
     total_cost = 0.0
     raw_itinerary = state["raw_itinerary"]
-    
+    if state.get("selection_error"):
+        errors.append(state["selection_error"])
+
     logger.info(f"Validator running on draft containing {len(raw_itinerary)} stops.")
     
     for idx, stop in enumerate(raw_itinerary):
@@ -142,6 +134,9 @@ def router_logic(state: GraphState) -> str:
         logger.info("Plan is valid. Ending graph execution.")
         return END
         
+    if state.get("selection_error"):
+        return END
+
     if state.get("iterations", 0) >= 3:
         logger.warning("Maximum iterations exceeded in travel graph loop. Ending to avoid infinite loop.")
         return END

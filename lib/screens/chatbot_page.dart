@@ -1,27 +1,77 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:smart_tourism/services/trip_query.dart';
 import 'package:smart_tourism/models/itinerary_item.dart';
 import 'package:smart_tourism/services/itinerary_cache_service.dart';
 import 'package:smart_tourism/screens/maps/itinerary_map_page.dart';
 
-// Riverpod state providers for the travel query inputs
-final destinationProvider = StateProvider<String>((ref) => "Uttarakhand");
-final budgetTierProvider = StateProvider<String>((ref) => "budget");
-final durationDaysProvider = StateProvider<int>((ref) => 3);
-final isLoadingProvider = StateProvider<bool>((ref) => false);
-final itineraryResultProvider = StateProvider<Itinerary?>((ref) => null);
+class ChatbotPage extends StatefulWidget {
+  const ChatbotPage({super.key, this.lookup});
 
-class ChatbotPage extends ConsumerWidget {
-  const ChatbotPage({super.key});
+  final TripLookup? lookup;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final destination = ref.watch(destinationProvider);
-    final budgetTier = ref.watch(budgetTierProvider);
-    final durationDays = ref.watch(durationDaysProvider);
-    final isLoading = ref.watch(isLoadingProvider);
-    final itinerary = ref.watch(itineraryResultProvider);
+  State<ChatbotPage> createState() => _ChatbotPageState();
+}
 
+class _ChatbotPageState extends State<ChatbotPage> {
+  // Scope form fields and results to this screen. Returning to a new planner
+  // must not restore a previous destination behind an empty text field.
+  String destination = '';
+  String budgetTier = 'budget';
+  int durationDays = 3;
+  bool isLoading = false;
+  int _revision = 0;
+  String? _inputError;
+  String? _requestError;
+  TripResult? _result;
+
+  void _change(VoidCallback update) {
+    setState(() {
+      update();
+      _revision++;
+      isLoading = false;
+      _result = null;
+      _inputError = null;
+      _requestError = null;
+    });
+  }
+
+  Future<void> _generate() async {
+    if (isLoading) return;
+    if (destination.trim().isEmpty || destination.trim().length > 100) {
+      setState(() => _inputError = destination.trim().isEmpty
+          ? 'Enter a destination.'
+          : 'Use 100 characters or fewer.');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final query = TripQuery(
+      destination: destination, budgetTier: budgetTier, durationDays: durationDays,
+    );
+    final revision = ++_revision;
+    bool current() => mounted && revision == _revision;
+    setState(() {
+      isLoading = true;
+      _result = null;
+      _requestError = null;
+    });
+    try {
+      final lookup = widget.lookup ?? ItineraryCacheService.instance.getItinerary;
+      final result = await lookup(query, current);
+      if (current()) setState(() => _result = result);
+    } catch (error) {
+      if (current()) {
+        setState(() => _requestError = error is TripFailure
+            ? error.message : 'Could not load this trip. Please try again.');
+      }
+    } finally {
+      if (current()) setState(() => isLoading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final result = _result;
     return Scaffold(
       appBar: AppBar(
         flexibleSpace: Container(
@@ -42,13 +92,15 @@ class ChatbotPage extends ConsumerWidget {
       ),
       body: Container(
         color: Colors.grey.shade50,
-        child: Column(
+        child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           children: [
             // Input Controls Card
-            _buildInputCard(context, ref, destination, budgetTier, durationDays, isLoading),
+            _buildInputCard(),
             
             // Results view
-            Expanded(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
               child: isLoading
                   ? const Center(
                       child: Column(
@@ -57,20 +109,24 @@ class ChatbotPage extends ConsumerWidget {
                           CircularProgressIndicator(color: Colors.deepPurple),
                           SizedBox(height: 16),
                           Text(
-                            "Running LangGraph agent pipeline...",
+                            "Planning your trip…",
                             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
                           ),
                           SizedBox(height: 4),
                           Text(
-                            "Querying Qdrant Cloud & verifying in Firestore",
+                            "Finding matching places",
                             style: TextStyle(fontSize: 12, color: Colors.grey),
                           ),
                         ],
                       ),
                     )
-                  : itinerary == null
-                      ? _buildWelcomeState()
-                      : _buildItineraryResult(context, itinerary, ref),
+                  : _requestError != null
+                      ? Center(child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Text(_requestError!, textAlign: TextAlign.center)))
+                      : result == null
+                          ? _buildWelcomeState()
+                          : _buildItineraryResult(context, result.trip, result.fromCache),
             ),
           ],
         ),
@@ -78,14 +134,7 @@ class ChatbotPage extends ConsumerWidget {
     );
   }
 
-  Widget _buildInputCard(
-    BuildContext context,
-    WidgetRef ref,
-    String destination,
-    String budgetTier,
-    int durationDays,
-    bool isLoading,
-  ) {
+  Widget _buildInputCard() {
     return Card(
       margin: const EdgeInsets.all(12),
       elevation: 4,
@@ -104,12 +153,13 @@ class ChatbotPage extends ConsumerWidget {
             // Destination input
             TextField(
               decoration: InputDecoration(
-                hintText: "Enter destination (e.g. Rishikesh, Dehradun)",
+                hintText: "Try Kerala or Rishikesh",
+                errorText: _inputError,
                 prefixIcon: const Icon(Icons.location_on, color: Colors.indigo),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
               ),
-              onChanged: (val) => ref.read(destinationProvider.notifier).state = val,
+              onChanged: (val) => _change(() => destination = val),
             ),
             const SizedBox(height: 12),
             
@@ -126,7 +176,8 @@ class ChatbotPage extends ConsumerWidget {
                       ),
                       const SizedBox(height: 4),
                       DropdownButtonFormField<String>(
-                        value: budgetTier,
+                        initialValue: budgetTier,
+                        isExpanded: true,
                         decoration: InputDecoration(
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                           contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
@@ -137,7 +188,7 @@ class ChatbotPage extends ConsumerWidget {
                           DropdownMenuItem(value: "luxury", child: Text("Luxury")),
                         ],
                         onChanged: (val) {
-                          if (val != null) ref.read(budgetTierProvider.notifier).state = val;
+                          if (val != null) _change(() => budgetTier = val);
                         },
                       ),
                     ],
@@ -156,7 +207,8 @@ class ChatbotPage extends ConsumerWidget {
                       ),
                       const SizedBox(height: 4),
                       DropdownButtonFormField<int>(
-                        value: durationDays,
+                        initialValue: durationDays,
+                        isExpanded: true,
                         decoration: InputDecoration(
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                           contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
@@ -165,7 +217,7 @@ class ChatbotPage extends ConsumerWidget {
                             .map((day) => DropdownMenuItem(value: day, child: Text("$day Days")))
                             .toList(),
                         onChanged: (val) {
-                          if (val != null) ref.read(durationDaysProvider.notifier).state = val;
+                          if (val != null) _change(() => durationDays = val);
                         },
                       ),
                     ],
@@ -180,25 +232,7 @@ class ChatbotPage extends ConsumerWidget {
               width: double.infinity,
               height: 46,
               child: ElevatedButton.icon(
-                onPressed: isLoading
-                    ? null
-                    : () async {
-                        ref.read(isLoadingProvider.notifier).state = true;
-                        try {
-                          final result = await ItineraryCacheService.instance.getItinerary(
-                            destination: destination.isEmpty ? "Uttarakhand" : destination,
-                            budgetTier: budgetTier,
-                            durationDays: durationDays,
-                          );
-                          ref.read(itineraryResultProvider.notifier).state = result;
-                        } catch (e) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text("Failed to compile itinerary: $e")),
-                          );
-                        } finally {
-                          ref.read(isLoadingProvider.notifier).state = false;
-                        }
-                      },
+                onPressed: isLoading ? null : _generate,
                 icon: const Icon(Icons.auto_awesome),
                 label: const Text(
                   "Generate Route Itinerary",
@@ -222,7 +256,7 @@ class ChatbotPage extends ConsumerWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.map_outlined, size: 72, color: Colors.indigo.withOpacity(0.3)),
+          Icon(Icons.map_outlined, size: 72, color: Colors.indigo.withValues(alpha: 0.3)),
           const SizedBox(height: 16),
           const Text(
             "Ready to Plan Your Journey?",
@@ -232,7 +266,7 @@ class ChatbotPage extends ConsumerWidget {
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 40),
             child: Text(
-              "Enter a city in Uttarakhand to trigger the AI multi-agent RAG engine and view plotted routes.",
+              "Enter a city or region, then choose a budget and trip length.",
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 14, color: Colors.grey),
             ),
@@ -242,10 +276,12 @@ class ChatbotPage extends ConsumerWidget {
     );
   }
 
-  Widget _buildItineraryResult(BuildContext context, Itinerary itinerary, WidgetRef ref) {
-    final isOffline = itinerary.validationErrors.any((e) => e.contains("Unable to contact server"));
+  Widget _buildItineraryResult(BuildContext context, Itinerary itinerary, bool isOffline) {
 
     return ListView(
+      primary: false,
+      physics: const NeverScrollableScrollPhysics(),
+      shrinkWrap: true,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       children: [
         // Offline Status Warning Banner
@@ -261,7 +297,7 @@ class ChatbotPage extends ConsumerWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      "Running in Offline Mode. Cached route rendered.",
+                      "Saved copy from the last 24 hours. Reconnect for updates.",
                       style: TextStyle(color: Colors.amber.shade900, fontWeight: FontWeight.w500),
                     ),
                   ),
@@ -282,10 +318,13 @@ class ChatbotPage extends ConsumerWidget {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      "Trip to ${itinerary.destination}",
-                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.white),
+                    Expanded(
+                      child: Text(
+                        "Trip to ${itinerary.destination}",
+                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.white),
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
@@ -307,7 +346,7 @@ class ChatbotPage extends ConsumerWidget {
                 const SizedBox(height: 12),
                 
                 // Link Button to Google Maps Plotted Route
-                if (itinerary.checkpoints.isNotEmpty)
+                if (itinerary.isValid && itinerary.checkpoints.isNotEmpty)
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(

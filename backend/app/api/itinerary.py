@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from typing import List, Optional
+from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated, List
 import logging
 from app.core.security import get_current_user
 from app.agents.travel_graph import travel_agent_graph
@@ -9,7 +9,7 @@ router = APIRouter()
 logger = logging.getLogger("app.api.itinerary")
 
 class CheckpointQuery(BaseModel):
-    destination: str = Field(..., max_length=100, description="Target city or coordinate bounding box")
+    destination: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     budget_tier: str = Field("budget", pattern="^(budget|moderate|luxury)$")
     duration_days: int = Field(..., ge=1, le=14)
     interests: List[str] = Field(default_factory=list, description="User category preferences")
@@ -23,6 +23,8 @@ class CheckpointResponse(BaseModel):
     recommended_hour: str
 
 class ItineraryResponse(BaseModel):
+    # Distinguish pre-fix samples labelled as the requested destination.
+    catalogue_version: str = "fixed-48-v1"
     destination: str
     duration_days: int
     budget_tier: str

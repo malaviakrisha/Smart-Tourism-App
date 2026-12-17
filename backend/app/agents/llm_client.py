@@ -1,6 +1,5 @@
 import logging
 import httpx
-import json
 import time
 from app.core.config import settings
 
@@ -91,7 +90,7 @@ async def call_gemini_api(prompt: str, system_instruction: str = "You are a help
     raise RuntimeError("Failed to query Gemini API after retries.")
 
 async def generate_text(prompt: str, system_instruction: str = "You are a helpful travel assistant.") -> str:
-    """Handles text generation with resilient routing: Groq -> Gemini -> Local Mock."""
+    """Handles text generation with resilient routing: Groq -> Gemini -> local catalogue."""
     # Attempt 1: Groq Cloud
     if settings.GROQ_API_KEY:
         try:
@@ -106,43 +105,8 @@ async def generate_text(prompt: str, system_instruction: str = "You are a helpfu
             logger.info("Routing query to Gemini API (Fallback)...")
             return await call_gemini_api(prompt, system_instruction)
         except Exception as e:
-            logger.error(f"Gemini API generation failed: {e}. Falling back to Local Mock.")
+            logger.error(f"Gemini API generation failed: {e}. Falling back to local catalogue.")
             
-    # Attempt 3: Local Mock Generation (when offline or no API keys are provided)
-    logger.info("Generating text using Local Mock generation engine.")
-    return generate_local_mock_itinerary_json(prompt)
-
-def generate_local_mock_itinerary_json(prompt: str) -> str:
-    """Generate a valid mock JSON payload for itinerary queries when offline."""
-    # We parse the prompt string to extract the destination name or make a generic one.
-    destination = "Uttarakhand"
-    if "destination is" in prompt:
-        parts = prompt.split("destination is")
-        if len(parts) > 1:
-            destination = parts[1].split(".")[0].strip(" '\"")
-            
-    # Return structured schedule format matching travel graph requirements
-    mock_data = [
-        {
-            "name": f"Har Ki Pauri, {destination}",
-            "lat": 29.9560,
-            "lon": 78.1700,
-            "cost": 50.0,
-            "time_slot": "09:00 - 11:00"
-        },
-        {
-            "name": f"Rishikesh Laxman Jhula, {destination}",
-            "lat": 30.1244,
-            "lon": 78.3139,
-            "cost": 150.0,
-            "time_slot": "12:00 - 14:00"
-        },
-        {
-            "name": f"Robber's Cave, {destination}",
-            "lat": 30.3752,
-            "lon": 78.0612,
-            "cost": 100.0,
-            "time_slot": "15:00 - 17:00"
-        }
-    ]
-    return json.dumps(mock_data)
+    # The planner owns the destination-specific catalogue. No ranking means
+    # it should use those matches directly, not invent a default itinerary.
+    return "[]"
